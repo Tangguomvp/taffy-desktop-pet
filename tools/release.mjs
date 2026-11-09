@@ -14,6 +14,7 @@
 //   npm run release -- --no-build       # 复用 dist 里已有的安装包
 //   npm run release -- --skip-push      # 只在本地提交/打标签
 //   npm run release -- --no-release     # 只升版+打包+提交+打标签，不发 Release（演练/本地打包）
+//   npm run release -- --republish      # 同版本重新打包并覆盖已有 Release 的安装包（版本号不变）
 //   npm run release -- --notes notes.md # 自定义发布说明
 import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -43,7 +44,7 @@ const die = (msg) => {
 
 // ---------- 参数 ----------
 function parseArgs(argv) {
-  const opts = { publish: false, publishTag: "", dryRun: false, noBuild: false, skipPush: false, noRelease: false, version: "", notes: "" };
+  const opts = { publish: false, publishTag: "", dryRun: false, noBuild: false, skipPush: false, noRelease: false, version: "", notes: "", republish: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = () => {
@@ -60,6 +61,7 @@ function parseArgs(argv) {
     else if (arg === "--no-build") opts.noBuild = true;
     else if (arg === "--skip-push") opts.skipPush = true;
     else if (arg === "--no-release") opts.noRelease = true;
+    else if (arg === "--republish") opts.republish = true;
     else die("未知参数 " + arg);
   }
   return opts;
@@ -240,7 +242,7 @@ function writeMirrorFeeds(version, sha512, size) {
   }
 }
 
-function renderReadme(version, previous, publishing) {
+function renderReadme(version, previous, publishing, republish = false) {
   const file = path.join(CLONE, "README.md");
   const text = fs.readFileSync(file, "utf8");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
@@ -252,17 +254,37 @@ function renderReadme(version, previous, publishing) {
   const table = ["| 版本 | 说明 | 下载 |", "| --- | --- | --- |", ...rows].join(eol);
   const tableRegex = /\| 版本 \| 说明 \| 下载 \|\r?\n\| --- \| --- \| --- \|\r?\n(?:\|[^\r\n]*\r?\n?)+/;
   if (!tableRegex.test(text)) die("README 里找不到下载表格，请检查格式");
-  const note = publishing
-    ? "> 已安装 " + previous + " / 更早版本的用户：启动后会自动检测到 v" + version + " 并后台下载，退出时自动安装。"
-    : "> v" + version + " 先以草稿 Release 上传（草稿不参与自动更新检查）：旧版本暂时不会收到更新提示。确认放行后跑 npm run release -- --publish-tag v" + version + "。";
+  const note = republish
+    ? "> v" + version + " 为同版本重新打包（版本号不变）：安装包与 latest.yml 已替换成修复后的版本，新安装和从旧版本更新拿到的都是新包；已经装过 v" + version + " 的机器需要手动重装一次才会换上新逻辑。"
+    : publishing
+      ? "> 已安装 " + previous + " / 更早版本的用户：启动后会自动检测到 v" + version + " 并后台下载，退出时自动安装。"
+      : "> v" + version + " 先以草稿 Release 上传（草稿不参与自动更新检查）：旧版本暂时不会收到更新提示。确认放行后跑 npm run release -- --publish-tag v" + version + "。";
   const replaced = table + eol + eol + note;
   return text.replace(tableRegex, replaced).replace(/(\r?\n){3,}/g, eol + eol);
 }
 
 // ---------- 提交/推送/tag ----------
-function commitAndPush(version, publishing, skipPush, dryRun) {
+function commitAndPush(version, publishing, skipPush, dryRun, label = "") {
   step("提交并推送");
-  const files = ["package.json", "package-lock.json", "README.md"];
+  // 源码也要一起提交：安装包是从 ROOT 打的，代码改动留在工作区不进 commit 的话，
+  // tag 上就会少掉真正发布出去的代码（1.0.11 重发时就踩过这个坑）
+  const files = [
+    "package.json",
+    "package-lock.json",
+    "README.md",
+    "main.js",
+    "preload.js",
+    "window-motion.cjs",
+    "button-watch.ps1",
+    "dev-app-update.yml",
+    "action-preview.html",
+    "使用说明.txt",
+    "renderer",
+    "models",
+    "tests",
+    "tools",
+    "docs",
+  ];
   if (publishing) {
     files.push("updates/latest.yml");
     for (const feed of MIRROR_FEEDS) files.push("updates/mirror/" + feed.id + "/latest.yml");
@@ -275,7 +297,7 @@ function commitAndPush(version, publishing, skipPush, dryRun) {
   sh("git", ["add", ...existing]);
   const changed = capture("git", ["status", "--porcelain"]).length > 0;
   if (changed) {
-    const message = publishing ? "release: v" + version : "chore: 版本升到 " + version + "（待发布）";
+    const message = label || (publishing ? "release: v" + version : "chore: 版本升到 " + version + "（待发布）");
     sh("git", ["commit", "-m", message]);
   } else {
     log("   没有文件改动，跳过提交");
@@ -313,6 +335,14 @@ function releaseNotes(version, opts) {
     .filter((line) => line && !/^- (chore: 版本升到|release: )/.test(line))
     .join("\n");
   const lines = ["## v" + version, ""];
+  if (opts.republish) {
+    lines.push(
+      "### 说明",
+      "- 同版本重新打包：安装包与 latest.yml 已替换（shasum 变了），已装该版本的机器需手动重装一次。",
+      "- 更新时会同时实测「直连」和「系统代理」两条线路，自动选更快的那条下载。",
+      ""
+    );
+  }
   if (commits) lines.push("### 本次提交", commits, "");
   lines.push(
     "### 自动更新",
@@ -348,6 +378,34 @@ async function createGithubRelease(version, notes, draft) {
   return release;
 }
 
+// 同版本重发：复用已有 Release，把它下面的同名资源删掉再传新的（GitHub 不允许同名资源）
+// 注意：删除资源的接口是 /releases/assets/<id>，不是 /releases/<id>/assets/<id>（后者会 404）
+async function deleteGithubAsset(releaseId, name) {
+  const assets = await ghApi("/repos/" + GH.owner + "/" + GH.repo + "/releases/" + releaseId + "/assets?per_page=100");
+  for (const asset of (assets || []).filter((item) => item.name === name)) {
+    try {
+      await ghApi("/repos/" + GH.owner + "/" + GH.repo + "/releases/assets/" + asset.id, { method: "DELETE" });
+      log("   已删除旧资源 " + name + "（id=" + asset.id + "）");
+    } catch (error) {
+      log("   删除旧资源失败（继续上传）：" + name + " -> " + (error && error.message ? error.message : error));
+    }
+  }
+}
+
+async function replaceGithubRelease(version, notes) {
+  step("覆盖已有 GitHub Release（v" + version + "）");
+  const tag = "v" + version;
+  let release = await findGithubRelease(tag);
+  await ghApi("/repos/" + GH.owner + "/" + GH.repo + "/releases/" + release.id, {
+    method: "PATCH",
+    body: JSON.stringify({ name: PRODUCT + " v" + version, body: notes, draft: false }),
+  });
+  for (const name of [ASSET(version), "latest.yml"]) await deleteGithubAsset(release.id, name);
+  release = await findGithubRelease(tag);
+  log("   release id = " + release.id + "，旧资源已清理，draft = " + release.draft);
+  return release;
+}
+
 function uploadAsset(releaseId, file, name) {
   const token = gitCred("github.com");
   log("   上传 " + name + "（" + (fs.statSync(file).size / 1024 / 1024).toFixed(1) + " MB）");
@@ -366,13 +424,43 @@ function uploadAsset(releaseId, file, name) {
   );
 }
 
+// Gitee 一个 tag 只能有一个 Release：已存在就返回它的 id，用于改成「更新」而不是「新建」
+function findGiteeReleaseId(version) {
+  const token = gitCred("gitee.com");
+  const url =
+    "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases/tags/v" + version + "?access_token=" + token;
+  try {
+    const out = String(execFileSync("curl.exe", ["-sS", url], { encoding: "utf8" }));
+    const data = JSON.parse(out || "{}");
+    return data && data.id ? data.id : 0;
+  } catch {
+    return 0;
+  }
+}
+
 async function createGiteeRelease(version, notes) {
-  step("创建 Gitee Release");
   const token = gitCred("gitee.com");
   const bodyFile = path.join(os.tmpdir(), "taffy-gitee-body-" + version + ".txt");
   writeText(bodyFile, notes);
   const nameFile = path.join(os.tmpdir(), "taffy-gitee-name-" + version + ".txt");
   writeText(nameFile, "v" + version);
+
+  const existingId = findGiteeReleaseId(version);
+  if (existingId) {
+    step("更新已有 Gitee Release（v" + version + "，id=" + existingId + "）");
+    const args = [
+      "-sS", "-X", "PUT", "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases/" + existingId,
+      "--data-urlencode", "access_token=" + token,
+      "--data-urlencode", "name@" + nameFile,
+      "--data-urlencode", "body@" + bodyFile,
+    ];
+    const out = String(execFileSync("curl.exe", args, { encoding: "utf8" }));
+    if (/"message"\s*:/.test(out) && !/"id"\s*:/.test(out)) log("   Gitee 响应：" + out.slice(0, 300));
+    else log("   Gitee release 说明已更新");
+    return;
+  }
+
+  step("创建 Gitee Release");
   const args = [
     "-sS", "-X", "POST", "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases",
     "--data-urlencode", "access_token=" + token,
@@ -439,11 +527,18 @@ async function main() {
 
   if (!fs.existsSync(path.join(CLONE, ".git"))) die("找不到 " + CLONE + "（发版要在仓库克隆里提交）");
   const currentVersion = readJson(path.join(CLONE, "package.json")).version;
-  const version = opts.version || bumpPatch(currentVersion);
-  const publishing = opts.publish;
+  if (opts.republish && opts.version && opts.version !== currentVersion) {
+    die("--republish 只能重发当前版本 " + currentVersion + "，要发新版本请去掉 --republish");
+  }
+  const version = opts.republish ? currentVersion : opts.version || bumpPatch(currentVersion);
+  const publishing = opts.publish || opts.republish;
   const previous = currentVersion === version ? previousVersionOf(version) : currentVersion;
 
-  log("版本：" + currentVersion + " -> " + version + (publishing ? "（直接公开）" : "（草稿）"));
+  log(
+    opts.republish
+      ? "重发版本：" + version + "（版本号不变，覆盖已有 Release 的安装包与更新源）"
+      : "版本：" + currentVersion + " -> " + version + (publishing ? "（直接公开）" : "（草稿）")
+  );
   log("安装包：dist/" + PRODUCT + " Setup " + version + ".exe");
 
   bumpVersionFiles(version, opts.dryRun);
@@ -471,7 +566,7 @@ async function main() {
 
   step("更新 README" + (publishing ? " 与更新源" : "（草稿模式不动更新源）"));
   // 不管是不是 dry-run 都先算一遍，保证表格改写逻辑在当前 README 上真的能匹配
-  const newReadme = renderReadme(version, previous, publishing);
+  const newReadme = renderReadme(version, previous, publishing, opts.republish);
   const newFeed = publishing ? renderLatestYml(version, sha512, size) : "";
   if (!opts.dryRun && publishing) {
     writeMirrorFeeds(version, sha512, size);
@@ -493,17 +588,23 @@ async function main() {
 
   if (opts.dryRun) {
     step("dry-run 结束");
-    log("   会执行：提交推送 → tag v" + version + " → 建 GitHub Release（" + (publishing ? "公开" : "草稿") + "）→ 上传安装包与 latest.yml" + (publishing ? " → 建 Gitee Release" : ""));
+    log(
+      opts.republish
+        ? "   会执行：提交推送 → 复用 tag v" + version + " → 删掉 GitHub Release 里的同名资源再上传新的 → 更新 Gitee Release 说明"
+        : "   会执行：提交推送 → tag v" + version + " → 建 GitHub Release（" + (publishing ? "公开" : "草稿") + "）→ 上传安装包与 latest.yml" + (publishing ? " → 建 Gitee Release" : "")
+    );
     return;
   }
 
-  commitAndPush(version, publishing, opts.skipPush, false);
+  commitAndPush(version, publishing, opts.skipPush, false, opts.republish ? "release: v" + version + "（同版本重新打包）" : "");
   if (opts.noRelease) {
     step("完成（--no-release：未创建 Release）");
     log("   安装包：" + tmpExe);
     return;
   }
-  const release = await createGithubRelease(version, releaseNotes(version, opts), !publishing);
+  const release = opts.republish
+    ? await replaceGithubRelease(version, releaseNotes(version, opts))
+    : await createGithubRelease(version, releaseNotes(version, opts), !publishing);
   uploadAsset(release.id, tmpExe, ASSET(version));
   uploadAsset(release.id, tmpYml, "latest.yml");
   if (publishing) await createGiteeRelease(version, releaseNotes(version, opts));
@@ -511,7 +612,8 @@ async function main() {
   step("完成");
   log("   安装包：" + tmpExe);
   log("   GitHub：https://github.com/" + GH.owner + "/" + GH.repo + "/releases/tag/v" + version);
-  if (publishing) log("   自动更新：已生效（旧版本下次启动会检测到 v" + version + "）");
+  if (opts.republish) log("   自动更新：v" + version + " 的安装包已替换；已装该版本的机器需手动重装一次");
+  else if (publishing) log("   自动更新：已生效（旧版本下次启动会检测到 v" + version + "）");
   else log("   自动更新：未生效（草稿）。确认后执行：npm run release -- --publish-tag v" + version);
 }
 

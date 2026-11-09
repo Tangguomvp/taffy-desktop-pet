@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, dialog } = require("electron");
+const { app, BrowserWindow, ipcMain, Tray, Menu, nativeImage, screen, dialog, session } = require("electron");
 const path = require("path");
 const fs = require("fs");
 const { pathToFileURL } = require("url");
@@ -49,11 +49,23 @@ const UPDATE_MIRRORS = [
   },
 ];
 // 候选源：0 = 官方 GitHub；1..n = 镜像（Gitee 上托管的 latest.yml，下载地址带加速前缀）。
-// 启动时用 1MB 范围请求实测各源下载速度，谁快先试谁，失败再顺延；结果缓存 12 小时。
-const FEED_CACHE_KEY = "updateFeedOrder";
+// 每个源还有两种走法：「系统代理」和「强制直连」。同一个源两条路能差几十倍 ——
+// 国内镜像被系统代理绕出国只剩 0.4MB/s，直连能到 8MB/s；而官方 GitHub 直连是断的，走代理才有 12MB/s。
+// 所以启动时对 源 × 走法 各实测 4MB，谁快先用谁，失败顺延；结果缓存 12 小时。
+const FEED_CACHE_KEY = "updateFeedPlan";
 const FEED_CACHE_AT = "updateFeedAt";
 const FEED_CACHE_MS = 12 * 60 * 60 * 1000;
 const MIRROR_BASE = "https://gitee.com/tangguotang/eternal-nest-taffy-pet-table/raw/master/updates";
+// electron-updater 内部就是拿 session.fromPartition("electron-updater") 发请求，
+// 所以改这个 session 的代理设置，就等于改更新走哪条线路。
+const UPDATER_PARTITION = "electron-updater";
+// 测速用独立的 session（不能和更新用的混），这样两种走法可以同时测、互不干扰
+const PROBE_PARTITION = { system: "taffy-update-probe-system", direct: "taffy-update-probe-direct" };
+const PROBE_BYTES = 12 * 1024 * 1024;
+const PROBE_CAP_MS = 5000;
+const PROBE_WARMUP_MS = 800;
+const MODE_LABEL = { system: "系统代理", direct: "直连" };
+const MODES = ["system", "direct"];
 
 const feedIdByValue = (value) => (value === 0 ? "github" : UPDATE_MIRRORS[value - 1].id);
 const feedNameByValue = (value) => (value === 0 ? "github" : UPDATE_MIRRORS[value - 1].name);
@@ -65,100 +77,244 @@ const feedValueById = (id) => {
   return index >= 0 ? index + 1 : -1;
 };
 
-let feedOrder = allFeedValues();
+let feedPlan = allFeedValues().map((value) => ({ value, mode: "system" }));
 let feedPos = 0;
+let activeMode = "";
 
-function applyFeed(position = feedPos) {
-  feedPos = Math.max(0, Math.min(feedOrder.length - 1, position));
-  const value = feedOrder[feedPos];
+function planLabel(index = feedPos) {
+  const item = feedPlan[index];
+  if (!item) return "unknown";
+  return feedNameByValue(item.value) + "/" + (MODE_LABEL[item.mode] || item.mode);
+}
+
+function updaterSession() {
+  return session.fromPartition(UPDATER_PARTITION, { cache: false });
+}
+
+// 切换更新线路：direct = 不走系统代理，system = 跟随系统代理
+async function useMode(mode) {
+  const ses = updaterSession();
+  if (activeMode === mode) return ses;
+  try {
+    await ses.setProxy(mode === "direct" ? { mode: "direct" } : { mode: "system" });
+  } catch (err) {
+    logUpdate("warn", "setProxy failed", mode, String((err && err.message) || err));
+  }
+  activeMode = mode;
+  let resolved = "";
+  try {
+    resolved = await ses.resolveProxy("https://github.com/");
+  } catch {}
+  logUpdate("info", "proxy", MODE_LABEL[mode] || mode, resolved);
+  return ses;
+}
+
+async function applyFeed(position = feedPos) {
+  feedPos = Math.max(0, Math.min(feedPlan.length - 1, position));
+  const { value, mode } = feedPlan[feedPos];
+  await useMode(mode);
   const url = feedUrlByValue(value);
   if (value === 0 && !url) {
     autoUpdater.setFeedURL({ provider: "github", ...GITHUB_UPDATE });
   } else {
     autoUpdater.setFeedURL({ provider: "generic", url, useMultipleRangeRequest: true });
   }
-  logUpdate("info", "feed", feedPos, feedNameByValue(value), url || "github-provider");
+  logUpdate("info", "feed", feedPos, feedNameByValue(value), MODE_LABEL[mode] || mode, url || "github-provider");
 }
 
-// 用 1MB 范围请求粗测一个源的下载速度（B/s），测不到就返回 0
-async function measureFeed(value) {
+// 单个探测请求不论卡在哪一步，最多等这么久；超时一律按 0 分处理，
+// 免得某个源（尤其是某些代理/镜像）不回应时把整个排序卡死。
+const PROBE_TIMEOUT_MS = PROBE_CAP_MS + 5000;
+const PROBE_TOTAL_MS = 45000;
+
+function withTimeout(promise, ms, fallback) {
+  let timer = null;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
+const probeSessions = new Map();
+
+// 测速专用 session：按走法各一个，同一个走法里反复重用
+function probeSession(mode) {
+  if (!probeSessions.has(mode)) {
+    const ses = session.fromPartition(PROBE_PARTITION[mode], { cache: false });
+    probeSessions.set(
+      mode,
+      ses.setProxy(mode === "direct" ? { mode: "direct" } : { mode: "system" }).then(() => ses)
+    );
+  }
+  return probeSessions.get(mode);
+}
+
+// 实测「一个源 × 一种走法」的持续下载速度（B/s）：丢掉开头 0.8s 的慢启动，
+// 用后面的稳态窗口算速度，这样 CDN/镜像的冷启动不会被误判成慢。测不到就返回 0。
+async function measureFeed(value, mode, ses, sizeHint) {
+  const label = feedNameByValue(value) + "/" + (MODE_LABEL[mode] || mode);
   const docUrl = value === 0 ? MIRROR_BASE + "/latest.yml" : feedUrlByValue(value) + "/latest.yml";
   let fileUrl = "";
+  let size = sizeHint || 0;
   try {
-    const res = await fetch(docUrl, { signal: AbortSignal.timeout(8000) });
+    const res = await ses.fetch(docUrl, { signal: AbortSignal.timeout(6000) });
     const text = await res.text();
     const match = text.match(/^\s*-\s*url:\s*(\S+)/m) || text.match(/^url:\s*(\S+)/m);
     fileUrl = match ? match[1] : "";
+    const sizeMatch = text.match(/^\s*size:\s*(\d+)/m);
+    if (sizeMatch) size = Number(sizeMatch[1]) || size;
   } catch (err) {
-    logUpdate("warn", "probe doc failed", feedNameByValue(value), String((err && err.message) || err));
+    logUpdate("warn", "probe doc failed", label, String((err && err.message) || err));
   }
   if (!fileUrl) return 0;
+  const limit = size > 0 ? Math.min(PROBE_BYTES, size) : PROBE_BYTES;
   const startedAt = Date.now();
-  const limit = 1024 * 1024;
   let received = 0;
+  let warmBytes = -1;
+  let warmAt = 0;
+  let status = 0;
+  const controller = new AbortController();
+  const killer = setTimeout(() => controller.abort(), PROBE_CAP_MS + 4000);
   try {
-    const res = await fetch(fileUrl, {
+    const res = await ses.fetch(fileUrl, {
       headers: { Range: "bytes=0-" + (limit - 1) },
-      signal: AbortSignal.timeout(7000),
+      signal: controller.signal,
     });
+    status = res.status;
     if (res.ok || res.status === 206) {
       for await (const chunk of res.body) {
         received += chunk.length;
-        if (received >= limit || Date.now() - startedAt > 6000) break;
+        const elapsed = Date.now() - startedAt;
+        if (warmBytes < 0 && elapsed >= PROBE_WARMUP_MS) {
+          warmBytes = received;
+          warmAt = elapsed;
+        }
+        if (received >= limit || elapsed > PROBE_CAP_MS) break;
       }
     }
   } catch {}
-  const seconds = Math.max(0.2, (Date.now() - startedAt) / 1000);
-  const bytesPerSecond = received / seconds;
+  clearTimeout(killer);
+  try {
+    controller.abort();
+  } catch {}
+  const totalMs = Math.max(200, Date.now() - startedAt);
+  let bytesPerSecond;
+  if (warmBytes >= 0 && totalMs - warmAt >= 400) {
+    bytesPerSecond = (received - warmBytes) / ((totalMs - warmAt) / 1000);
+  } else {
+    bytesPerSecond = received / (totalMs / 1000);
+  }
   logUpdate(
     "info",
     "probe",
-    feedNameByValue(value),
+    label,
     Math.round(bytesPerSecond / 1024) + "KB/s",
-    received + "B",
-    Math.round(seconds * 1000) + "ms"
+    "稳态 " + Math.round(((received - Math.max(warmBytes, 0)) / 1024)) + "KB",
+    "总 " + Math.round(received / 1024) + "KB",
+    Math.round(totalMs) + "ms",
+    "status=" + status
   );
   return bytesPerSecond;
 }
 
+function cachedPlan(entry) {
+  const id = typeof entry === "string" ? entry : entry && entry.id;
+  const value = feedValueById(id);
+  if (value < 0) return null;
+  return { value, mode: entry && entry.mode === "direct" ? "direct" : "system" };
+}
+
 async function prepareUpdateFeeds() {
   if (UPDATE_FEED_URL) {
-    applyFeed(0);
+    feedPlan = [{ value: 0, mode: "system" }];
+    await applyFeed(0);
     return;
   }
-  // 1) 12 小时内测过就直接用缓存
+  // 1) 12 小时内测过就直接用缓存（缓存里带每个源该走哪条路）
   try {
     const cached = loadSettings();
     const saved = Array.isArray(cached[FEED_CACHE_KEY]) ? cached[FEED_CACHE_KEY] : null;
     const savedAt = Number(cached[FEED_CACHE_AT] || 0);
-    if (saved && Date.now() - savedAt < FEED_CACHE_MS) {
-      const values = saved.map(feedValueById).filter((value) => value >= 0);
-      if (values.length === feedOrder.length) {
-        feedOrder = values;
-        applyFeed(0);
-        logUpdate("info", "feed order (cache)", feedOrder.map(feedNameByValue).join(" > "));
+    if (saved && saved.length && Date.now() - savedAt < FEED_CACHE_MS) {
+      const plan = saved.map(cachedPlan).filter(Boolean);
+      if (plan.length === allFeedValues().length) {
+        feedPlan = plan;
+        await applyFeed(0);
+        logUpdate("info", "feed plan (cache)", feedPlan.map((_, index) => planLabel(index)).join(" > "));
         return;
       }
     }
   } catch {}
-  // 2) 实测排序：谁快谁先
+  // 2) 实测排序：先测「系统代理」那一遍，再测「直连」那一遍。
+  //    整个 session 同一时刻只能有一种走法，所以分两遍；同一遍里的源并行测，
+  //    它们的相对快慢仍然可比，而跨走法比较的是同一个源的两种走法。
   const values = allFeedValues();
-  const speeds = new Map();
-  const speedOf = (value) => speeds.get(value) || 0;
-  await Promise.all(values.map(async (value) => speeds.set(value, await measureFeed(value))));
-  feedOrder = values.slice().sort((a, b) => (speeds.get(b) || 0) - (speeds.get(a) || 0));
-  // 差距不明显时优先官方源，避免测速抖动导致每次启动都换源
-  const best = speeds.get(feedOrder[0]) || 0;
-  if (speedOf(0) >= best * 0.6 && feedOrder[0] !== 0) {
-    feedOrder = [0, ...feedOrder.filter((value) => value !== 0)];
-  }
-  applyFeed(0);
-  logUpdate("info", "feed order", feedOrder.map(feedNameByValue).join(" > "));
+  let systemProxy = "";
   try {
-    saveSettings({ [FEED_CACHE_KEY]: feedOrder.map(feedIdByValue), [FEED_CACHE_AT]: Date.now() });
+    const ses = await useMode("system");
+    systemProxy = String((await ses.resolveProxy("https://github.com/")) || "");
+  } catch {}
+  const hasProxy = /PROXY|SOCKS|PAC|HTTPS/i.test(systemProxy);
+  const modes = hasProxy ? MODES.slice() : ["system"];
+  if (!hasProxy) logUpdate("info", "probe", "系统没设代理，直连和代理等价，只测一遍");
+  // 逐个源测：源之间顺序跑（否则互相抢带宽，测出来都是平均值而不是真实速度）；
+  // 同一个源的两种走法同时测，比较才公平。
+  const rates = new Map();
+  const deadline = Date.now() + PROBE_TOTAL_MS;
+  for (const value of values) {
+    if (Date.now() > deadline) {
+      logUpdate("warn", "probe", "整体超时，剩下的源按 0 分处理");
+      break;
+    }
+    const measured = await Promise.all(
+      modes.map(async (mode) => ({
+        mode,
+        rate: await withTimeout(measureFeed(value, mode, await probeSession(mode)), PROBE_TIMEOUT_MS, 0),
+      }))
+    );
+    for (const item of measured) rates.set(value + ":" + item.mode, item.rate);
+  }
+  // 3) 每个源取更快的那条路，再按速度排序；差不多快就优先官方源，避免长期依赖镜像
+  const ranked = values
+    .map((value) => {
+      let mode = "system";
+      let rate = -1;
+      for (const candidate of modes) {
+        const measured = rates.get(value + ":" + candidate) || 0;
+        if (measured > rate) {
+          rate = measured;
+          mode = candidate;
+        }
+      }
+      return { value, mode, rate: Math.max(0, rate) };
+    })
+    .sort((a, b) => b.rate - a.rate);
+  const topRate = ranked.length ? ranked[0].rate : 0;
+  let ordered = ranked;
+  const github = ranked.find((item) => item.value === 0);
+  if (github && topRate > 0 && github.rate >= topRate * 0.6 && ranked[0].value !== 0) {
+    ordered = [github, ...ranked.filter((item) => item.value !== 0)];
+  }
+  if (topRate <= 0) {
+    // 一个都测不通：退回「全部走系统代理」的默认顺序，交给失败重试逻辑
+    ordered = values.map((value) => ({ value, mode: "system", rate: 0 }));
+    logUpdate("warn", "probe", "所有源都测不通，用默认顺序");
+  }
+  feedPlan = ordered.map(({ value, mode }) => ({ value, mode }));
+  await applyFeed(0);
+  logUpdate("info", "feed plan", feedPlan.map((_, index) => planLabel(index)).join(" > "));
+  try {
+    saveSettings({
+      [FEED_CACHE_KEY]: feedPlan.map((item) => ({ id: feedIdByValue(item.value), mode: item.mode })),
+      [FEED_CACHE_AT]: Date.now(),
+    });
   } catch {}
 }
-const useAutoUpdate = app.isPackaged && process.env.TAFFY_UPDATE !== "0";
+// TAFFY_UPDATE=1 可以在开发模式下强制打开自动更新（只用于本地验证测速/更新流程）；
+// TAFFY_UPDATE=0 关闭自动更新。打包版默认开启。
+const useAutoUpdate = process.env.TAFFY_UPDATE === "0" ? false : app.isPackaged || process.env.TAFFY_UPDATE === "1";
 let updateDownloaded = false;
 let updateAvailableVersion = "";
 
@@ -192,6 +348,8 @@ if (useAutoUpdate) {
   logUpdate("info", "startup", "version=" + app.getVersion(), "feeds=" + allFeedValues().map(feedNameByValue).join("/"));
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  // 开发模式下 electron-updater 默认不干活，本地验证测速/更新流程时用 TAFFY_UPDATE=1 打开
+  if (!app.isPackaged && process.env.TAFFY_UPDATE === "1") autoUpdater.forceDevUpdateConfig = true;
   // 打包版里 console 可能写到已经断开的管道（EPIPE 会崩主进程），
   // 所以把 electron-updater 的日志改写到文件：既能排查问题又不会碰 stdout。
   autoUpdater.logger = {
@@ -228,25 +386,29 @@ if (useAutoUpdate) {
   });
   autoUpdater.on("error", (err) => {
     const message = String((err && err.message) || err);
-    logUpdate("error", "updater", feedNameByValue(feedOrder[feedPos]), message);
-    // 还有别的源没试过、并且还没下完 → 换下一个源再试，先别打扰用户
-    if (!updateDownloaded && feedPos + 1 < feedOrder.length) {
-      applyFeed(feedPos + 1);
-      logUpdate("warn", "retry with", feedNameByValue(feedOrder[feedPos]), message);
-      setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 800);
+    logUpdate("error", "updater", planLabel(), message);
+    // 还有别的源没试过、并且还没下完 → 换下一个源（连带它该走的线路）再试，先别打扰用户
+    if (!updateDownloaded && feedPos + 1 < feedPlan.length) {
+      (async () => {
+        await applyFeed(feedPos + 1);
+        logUpdate("warn", "retry with", planLabel(), message);
+        setTimeout(() => autoUpdater.checkForUpdates().catch(() => {}), 800);
+      })().catch(() => {});
       return;
     }
     sendToRenderer("update-error", message);
   });
 
-  // 先按速度排好源（有缓存就直接用），再延迟检查更新
-  prepareUpdateFeeds()
-    .catch(() => {})
-    .finally(() => {
-      setTimeout(() => {
-        autoUpdater.checkForUpdates().catch(() => {});
-      }, 8000);
+  // 测速要用 session（app ready 之后才允许创建），所以整段挂到 whenReady 上再跑。
+  // 测速排序和启动延迟并行，谁慢等谁；有缓存时几乎是立刻检查。
+  app.whenReady().then(() => {
+    const prepared = prepareUpdateFeeds().catch((err) => {
+      logUpdate("warn", "prepare feeds failed", String((err && err.message) || err));
     });
+    Promise.all([prepared, new Promise((resolve) => setTimeout(resolve, 8000))]).then(() => {
+      autoUpdater.checkForUpdates().catch(() => {});
+    });
+  });
 }
 // 查找 setToolWin.exe：兼容开发模式 / 打包目录 / portable 解压布局
 function findToolWinExe() {
@@ -822,18 +984,19 @@ ipcMain.handle("is-top", () => alwaysOnTop);
 ipcMain.handle("check-update", async () => {
   if (!useAutoUpdate) return { ok: false, error: "no-feed" };
   let lastError = null;
-  for (let position = feedPos; position < feedOrder.length; position += 1) {
-    applyFeed(position);
+  for (let position = feedPos; position < feedPlan.length; position += 1) {
+    await applyFeed(position);
+    const label = planLabel(position);
     try {
       const result = await autoUpdater.checkForUpdates();
       return {
         ok: true,
         version: result && result.updateInfo && result.updateInfo.version,
-        feed: feedNameByValue(feedOrder[position]),
+        feed: label,
       };
     } catch (err) {
       lastError = String((err && err.message) || err);
-      logUpdate("warn", "manual check failed on", feedNameByValue(feedOrder[position]), lastError);
+      logUpdate("warn", "manual check failed on", label, lastError);
     }
   }
   return { ok: false, error: lastError || "all-feeds-failed" };
