@@ -452,11 +452,13 @@ async function createGiteeRelease(version, notes) {
       // Gitee 更新 Release 用 PATCH（PUT 返回 405）
       "-sS", "-X", "PATCH", "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases/" + existingId,
       "--data-urlencode", "access_token=" + token,
+      // Gitee 的改 Release 接口要求 tag_name / name / body 都带上
+      "--data-urlencode", "tag_name=v" + version,
       "--data-urlencode", "name@" + nameFile,
       "--data-urlencode", "body@" + bodyFile,
     ];
     const out = String(execFileSync("curl.exe", args, { encoding: "utf8" }));
-    if (/"message"\s*:/.test(out) && !/"id"\s*:/.test(out)) log("   Gitee 响应：" + out.slice(0, 300));
+    if (/"messages?"\s*:/.test(out) && !/"id"\s*:/.test(out)) log("   Gitee 响应：" + out.slice(0, 300));
     else log("   Gitee release 说明已更新");
     return;
   }
