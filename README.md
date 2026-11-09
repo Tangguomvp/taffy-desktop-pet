@@ -55,6 +55,7 @@
 | v1.0.11 | 最新版 | [Taffy-Desktop-Pet-Setup-1.0.11.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.11/Taffy-Desktop-Pet-Setup-1.0.11.exe) |
 | v1.0.10 | 上一版 | [Taffy-Desktop-Pet-Setup-1.0.10.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.10/Taffy-Desktop-Pet-Setup-1.0.10.exe) |
 
+> v1.0.11 为同版本重新打包（版本号不变）：安装包与 latest.yml 已替换成修复后的版本，新安装和从旧版本更新拿到的都是新包；已经装过 v1.0.11 的机器需要手动重装一次才会换上新逻辑。
 > 已安装 1.0.10 / 更早版本的用户：启动后会自动检测到 v1.0.11 并后台下载，退出时自动安装。
 > 已安装 1.0.9 / 更早版本的用户：启动后会自动检测到 v1.0.10 并后台下载，退出时自动安装。
 > 已安装 1.0.8 / 更早版本的用户：启动后会自动检测到 v1.0.9 并后台下载，退出时自动安装。

@@ -4,8 +4,8 @@
 version: 1.0.11
 files:
   - url: https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.11/Taffy-Desktop-Pet-Setup-1.0.11.exe
-    sha512: uFMZ8j21TosZqtqRJvCyPNzUt9L/yy8FYR9GZwEspfl9tRvaCp04qdRu28uQBP8bcfWtc44kYKUtWLrDX/+Tkw==
-    size: 149586169
+    sha512: 43ZImqkRsl796bk+l3snmduPceIjA7ETTIxKolSHqPDK6NbPsABSyqedsTelUFTRnZSK2xO8Be3xDiUfUIYfMw==
+    size: 149588250
 path: Taffy-Desktop-Pet-Setup-1.0.11.exe
-sha512: uFMZ8j21TosZqtqRJvCyPNzUt9L/yy8FYR9GZwEspfl9tRvaCp04qdRu28uQBP8bcfWtc44kYKUtWLrDX/+Tkw==
-releaseDate: '2026-11-07T09:13:18.203Z'
+sha512: 43ZImqkRsl796bk+l3snmduPceIjA7ETTIxKolSHqPDK6NbPsABSyqedsTelUFTRnZSK2xO8Be3xDiUfUIYfMw==
+releaseDate: '2026-11-09T01:21:54.307Z'
