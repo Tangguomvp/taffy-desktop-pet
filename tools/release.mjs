@@ -449,7 +449,8 @@ async function createGiteeRelease(version, notes) {
   if (existingId) {
     step("更新已有 Gitee Release（v" + version + "，id=" + existingId + "）");
     const args = [
-      "-sS", "-X", "PUT", "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases/" + existingId,
+      // Gitee 更新 Release 用 PATCH（PUT 返回 405）
+      "-sS", "-X", "PATCH", "https://gitee.com/api/v5/repos/" + GITEE.owner + "/" + GITEE.repo + "/releases/" + existingId,
       "--data-urlencode", "access_token=" + token,
       "--data-urlencode", "name@" + nameFile,
       "--data-urlencode", "body@" + bodyFile,

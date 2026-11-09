@@ -57,19 +57,21 @@ npm run release -- --notes notes.md  # 自定义发布说明（默认从 git log
 
 客户端不再固定「先官方、失败换镜像」，而是**对每个源 × 两种走法各测一次速**再决定用哪条路下载：
 
-| 源 | 走法 | 实测速度（本机，2026-11） |
+| 源 | 走法 | 实测速度（本机，2026-11 多次取样） |
 | --- | --- | --- |
-| 官方 GitHub Release | 直连 | ❌ 不通（16 s 0 字节，被墙） |
-| 官方 GitHub Release（CDN 真实地址） | 系统代理 | ✅ 12.4 MB/s（149 MB 用 11.7 s） |
-| 镜像 gh-proxy.com | 直连 | ✅ 8.4 MB/s |
-| 镜像 gh-proxy.com | 系统代理 | 0.34–0.42 MB/s |
-| 镜像 ghfast.top | 直连 | ✅ 5.7 MB/s |
-| 镜像 ghfast.top | 系统代理 | 0.5 MB/s |
+| 官方 GitHub Release | 直连 | 不稳：多次 0 字节/16 s 超时，偶尔 1.5–8.5 MB/s |
+| 官方 GitHub Release | 系统代理 | 2.5–12.4 MB/s（149 MB 最快 11.7 s） |
+| 镜像 gh-proxy.com | 直连 | ✅ 7.7–8.4 MB/s（冷缓存 ~0.6 MB/s） |
+| 镜像 gh-proxy.com | 系统代理 | 0.33–3.3 MB/s（xray 把国内流量绕出国） |
+| 镜像 ghfast.top | 直连 | 0.9–5.7 MB/s |
+| 镜像 ghfast.top | 系统代理 | 0.32–3.9 MB/s |
 
-结论：国内镜像**不能**走代理（xray 之类会把国内流量绕出国再回来，慢 20 倍），
-官方 GitHub **必须**走代理（直连被阻断）。所以现在：
+结论：同一个源走两条路能差 10–20 倍，而且哪条快取决于用户机器上的代理软件怎么分流
+（xray/clash 全局会把国内镜像绕出国，反而更慢）。所以不能写死顺序，只能实测。现在：
 
-- 用 4 MB Range 请求，对「3 个源 × {系统代理, 直连}」实测速度（约 10–30 s，结果缓存 12 h）
+- 对「3 个源 × {系统代理, 直连}」各测一次：每个组合最多拉 12 MB / 5 s，丢掉开头 0.8 s
+  的慢启动、用后面的稳态窗口算速度（否则镜像冷启动会被误判成慢）；源之间顺序测（避免互相抢带宽），
+  同一个源的两种走法并行测（比较才公平）。整轮约 20 s，单个组合卡住最多等 10 s，结果缓存 12 h
 - 每个源取更快的那条路，再按速度排序；官方和最快的镜像差距不到 40% 时优先官方
 - 切换线路靠 `session.fromPartition("electron-updater").setProxy()` —— electron-updater 内部就是
   用这个 session 发请求，改它就等于改更新走的线路
@@ -80,8 +82,12 @@ npm run release -- --notes notes.md  # 自定义发布说明（默认从 git log
 
 ```
 info proxy 系统代理 PROXY 127.0.0.1:10808
-info probe 镜像 gh-proxy.com/直连 8400KB/s 4194304B 500ms status=206
-info feed plan 镜像 gh-proxy.com/直连 > 镜像 ghfast.top/直连 > github/系统代理
+info probe github/直连 709KB/s 稳态 2693KB 总 2731KB 5182ms status=206
+info probe github/系统代理 2564KB/s 稳态 8109KB 总 8125KB 5003ms status=206
+info probe 镜像 gh-proxy.com/直连 7701KB/s 稳态 12268KB 总 12288KB 2543ms status=206
+info proxy 直连 DIRECT
+info feed plan 镜像 gh-proxy.com/直连 > 镜像 ghfast.top/系统代理 > github/系统代理
+info feed plan (cache) 镜像 gh-proxy.com/直连 > ...   # 12 小时内第二次启动
 ```
 
 本地验证（不用打包）：
