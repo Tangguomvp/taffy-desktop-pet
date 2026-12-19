@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"../node_modules/three/build/three.module.js","three/addons/":"../renderer/vendor/jsm/"}}</script>
+<canvas id="film" width="1440" height="720"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { loadModel } from "../renderer/model-loader.mjs";
+import { BASE_PMX, BUILTIN_OUTFITS } from "../renderer/wardrobe.mjs";
+import { createActionReel } from "./action-reel.mjs";
+import { createHandReel } from "./hand-reel.mjs";
+import { actionById } from "../renderer/actions.mjs";
+import { setLegRig } from "../renderer/motion.mjs";
+import { applyMotionPose, previewElapsed, sampleActionPose } from "../renderer/pose.mjs";
+import { createSecondaryRig } from "../renderer/secondary.mjs";
+import { EMOTIONS } from "../renderer/expressions.mjs";
+
+const canvas = document.querySelector("#film");
+const g = canvas.getContext("2d", { alpha: false });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(424, 546);
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+const camera = new THREE.PerspectiveCamera(28, 424 / 546, 0.1, 100);
+camera.position.set(0, 9.5, 42);
+camera.lookAt(0, 9.3, 0);
+const scene = new THREE.Scene();
+scene.add(new THREE.AmbientLight(0xfff4ea, 0.95), new THREE.HemisphereLight(0xffe8d8, 0x7a5360, 1.25));
+const key = new THREE.DirectionalLight(0xfff3e8, 1.7), rim = new THREE.DirectionalLight(0xffb7c8, 0.45);
+key.position.set(-6, 18, 14);
+rim.position.set(8, 10, -8);
+scene.add(key, rim);
+const models = [];
+const mode = new URLSearchParams(location.search).get("mode");
+const expanded = ["actions-expanded", "hands", "hearts"].includes(mode);
+const createReel = mode === "actions-expanded" ? createActionReel : createHandReel;
+const reel = expanded && createReel({ models, scene, renderer, camera, caption, canvas, g, hearts: mode === "hearts" });
+const colors = ["#36456c","#43684b","#4d404b","#b12e40"];
+const backgrounds = ["#eef1ff","#e9f4e7","#fff1de","#ffebeb"];
+const actions = ["cheer","wave","dance","spin","bow"].map(actionById);
+const duration = a => previewElapsed(a, 1) + 0.6;
+const length = actions.reduce((sum,a) => sum + duration(a), 0);
+window.prepare = async () => {
+  for (const item of BUILTIN_OUTFITS.filter(o => o.pmx || (expanded && o.id === "1883"))) {
+    const mesh = await loadModel(item.pmx ? new URL("../models/pmx/" + item.pmx + "/taffy.pmx", location.href).href : BASE_PMX);
+    const bone = name => mesh.skeleton.getBoneByName(name);
+    setLegRig(bone("右ひざD").position.length(),bone("右足首D").position.length());
+    models.push({ name: item.name, mesh, secondary: createSecondaryRig(THREE, mesh) });
+  }
+  return expanded ? reel.frames : Math.round(length * 30);
+};
+
+function caption(value, x, y, size, color, align = "center") {
+  g.fillStyle = color;
+  g.font = "bold " + size + "px 'Microsoft YaHei UI',sans-serif";
+  g.textAlign = align;
+  g.fillText(value, x, y);
+}
+
+window.frame = (index, still = false) => {
+  if (expanded) return reel.frame(index, still);
+  const t = index / 30;
+  let local = t;
+  let a = actions[0];
+  for (const act of actions) {
+    a = act;
+    if (local < duration(act)) break;
+    local -= duration(act);
+  }
+  g.fillStyle = "#fffaf6";
+  g.fillRect(0, 0, 1440, 720);
+  caption("小菲的试衣间", 38, 61, 33, "#542f3b", "left");
+  caption(still ? "四套自制服装" : a.name, 1398, 57, 24, "#a13655", "right");
+  if (!still) {
+    const n = actions.indexOf(a);
+    for (let i = 0; i < actions.length; i++) {
+      const x = 908 + i * 49;
+      g.fillStyle = "#ecd9db";
+      g.fillRect(x, 46, 42, 5);
+      g.fillStyle = "#a63150";
+      g.fillRect(x, 46, 42 * (i < n ? 1 : i === n ? local / duration(a) : 0), 5);
+    }
+  }
+  models.forEach(({ name, mesh, secondary }, i) => {
+    const cx = 195 + i * 350;
+    g.beginPath();
+    g.roundRect(cx - 167, 92, 334, 594, 30);
+    g.fillStyle = backgrounds[i];
+    g.fill();
+    g.save();
+    g.translate(cx, 613);
+    g.scale(1, .135);
+    const shadow = g.createRadialGradient(0, 0, 2, 0, 0, 111);
+    shadow.addColorStop(0, "#57272e35");
+    shadow.addColorStop(1, "#57272e00");
+    g.fillStyle = shadow;
+    g.fillRect(-111, -111, 222, 222);
+    g.restore();
+    const stamp = still ? actionById(["wave","dance","cheer","peace"][i]) : a;
+    const seconds = still ? previewElapsed(stamp, [.48,.38,.4,.55][i]) : Math.max(0, local - .06 - i * .11);
+    const pose = sampleActionPose(stamp, seconds, t + i * .57);
+    applyMotionPose(mesh, pose);
+    const w = Math.max(0, Math.min(1, seconds * 5, (previewElapsed(stamp, 1) - seconds) * 5));
+    const smile = ["smile","blush","happy","wink"][i];
+    mesh.morphTargetInfluences.fill(0);
+    for (const [key, weight] of Object.entries(EMOTIONS[smile].morphs)) {
+      const j = mesh.morphTargetDictionary[key];
+      if (j != null) mesh.morphTargetInfluences[j] = weight * w;
+    }
+    if (!still) secondary.update(1 / 30, stamp.kind === "spin" ? .35 : 1);
+    scene.add(mesh);
+    renderer.render(scene, camera);
+    scene.remove(mesh);
+    g.drawImage(renderer.domElement, cx - 212, 95);
+    caption(name, cx, 660, 22, colors[i]);
+  });
+  return (still ? canvas.toDataURL() : canvas.toDataURL("image/jpeg", .96)).split(",")[1];
+};
+</script>

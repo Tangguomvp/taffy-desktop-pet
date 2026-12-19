@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data: file:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+  <title>小菲游乐屋 · 永雏塔菲桌宠</title>
+  <link rel="stylesheet" href="./play.css">
+  <link rel="stylesheet" href="./play-stage.css">
+  <link rel="stylesheet" href="./play-duels.css">
+  <link rel="stylesheet" href="./play-stars.css">
+  <link rel="stylesheet" href="./play-fishing.css">
+  <link rel="stylesheet" href="./play-rhythm.css">
+  <script type="importmap">
+    {"imports":{"three":"../node_modules/three/build/three.module.js","three/addons/":"./vendor/jsm/"}}
+  </script>
+</head>
+<body>
+  <main id="room">
+    <section id="petScene" aria-label="小菲的房间">
+      <div id="speech" role="status">小菲在换衣服，马上来～</div>
+      <div id="care" hidden>
+        <button data-care="head"><svg><use href="./play-art.svg#paw"/></svg>摸摸头</button>
+        <button data-care="feed" title="点一下投喂，也可以把鱼拖到小菲身上"><img src="./play-fish.svg" draggable="false">投喂 <span id="snacks"></span></button>
+        <button id="tricks"><svg><use href="./play-art.svg#heart"/></svg>撒个娇</button>
+      </div>
+      <div id="trickList" hidden></div>
+      <div id="notice" role="status" hidden></div>
+    </section>
+    <section id="panel">
+      <header>
+        <h1><svg><use href="./play-art.svg#paw"/></svg>小菲游乐屋</h1>
+        <button id="options" title="选择游戏、难度和撒娇频率">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2">
+            <path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+          </svg>玩法设置
+        </button>
+        <button id="book"><svg><use href="./play-art.svg#ribbon"/></svg>徽章册 <b></b></button>
+      </header>
+      <div id="bond">
+        <div class="line"><svg><use href="./play-art.svg#heart"/></svg>亲密度 <strong></strong><b></b></div>
+        <div class="meter"><div></div></div>
+        <div class="line"><span id="goal"></span><span id="progress"></span></div>
+      </div>
+      <div id="home">
+        <div id="choices"></div>
+        <div id="noGames" hidden>
+          <svg aria-hidden="true"><use href="./play-art.svg#paw"/></svg>
+          <b>今天陪小菲待一会儿吧</b>
+          <p>小游戏已隐藏。还可以摸头、喂鱼干，或看小菲撒娇。</p>
+          <button id="pickGames">选择想玩的游戏</button>
+        </div>
+        <footer>
+          <span id="mode"></span>
+          <span><img src="./play-fish.svg" alt="">每局都有小鱼干，赢了拿双份！</span>
+          <button id="randomPlay" disabled>随机来一局</button>
+        </footer>
+      </div>
+      <div id="inside" hidden>
+        <nav><button id="back" aria-label="返回游乐屋" title="返回游乐屋 (Esc)">‹</button><h2></h2><span></span></nav>
+        <div id="gameArea"></div>
+      </div>
+    </section>
+  </main>
+  <script type="module" src="./play.js"></script>
+</body>
+</html>

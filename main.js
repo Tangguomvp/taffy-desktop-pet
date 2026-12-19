@@ -4,7 +4,10 @@ const fs = require("fs");
 const { pathToFileURL } = require("url");
 const { spawn } = require("child_process");
 const { autoUpdater } = require("electron-updater");
-const { advanceWithinWorkArea } = require("./window-motion.cjs");
+const { advanceWithinWorkArea, approachDistance } = require("./window-motion.cjs");
+const { powerMonitor } = require("electron");
+const visitModes = ["come", "stay", "off"];
+const { playOptions, playPatch } = require("./renderer/play-options.mjs");
 
 // ---------- 打包后没有控制台 ----------
 // 打包版被带管道的父进程启动（批处理窗口关闭、外部工具接管输出）后，stdout 会变成断开的管道，
@@ -321,6 +324,9 @@ let updateAvailableVersion = "";
 function sendToRenderer(channel, data) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, data);
   if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, data);
+  if (channel === "settings-changed" && studioWins.play && !studioWins.play.isDestroyed()) {
+    studioWins.play.webContents.send(channel, data);
+  }
 }
 
 // 更新过程写到 userData/update.log：排查"检查更新失败/装了没反应"时看这个文件
@@ -435,7 +441,7 @@ if (app.isPackaged) {
 
 let win = null;
 let settingsWin = null;
-const studioWins = { actions: null, outfits: null };
+const studioWins = { actions: null, outfits: null, play: null };
 let tray = null;
 let alwaysOnTop = true;
 const PET_SIZE_STEPS = [
@@ -631,10 +637,26 @@ function collectSettings() {
     alwaysOnTop,
     walkMode: Boolean(saved.walkMode),
     walkModeSaved: Object.prototype.hasOwnProperty.call(saved, "walkMode"),
+    visitMode: visitModes.includes(saved.visitMode) ? saved.visitMode : "come",
+    ...playOptions(saved),
     hasApiKey: Boolean((process.env.DEEPSEEK_API_KEY || saved.deepseekKey || "").trim()),
     sizeIndex: petSizeIndex(width),
     width,
     height,
+    scale: currentScale(),
+    scaleMin: SCALE_MIN,
+    scaleMax: SCALE_MAX,
+    opacity: clampOpacity(saved.opacity == null ? 1 : saved.opacity),
+    soundVolume: clampVolume(saved.soundVolume == null ? 0.7 : saved.soundVolume),
+    soundMuted: Boolean(saved.soundMuted),
+    soundVoice: saved.soundVoice !== false,
+    gaze: saved.gaze !== false,
+    autoStart: Boolean(saved.autoStart),
+    // 和 renderer/pet.js 的 BUILD_STAMP 保持一致：改渲染层逻辑时两边一起改。
+    // 作用是让你能在运行中的实例里确认"我是哪个版本的代码"。
+    rendererBuild: "cling-hug-kiss",
+    agentPort,
+    agentToken: agentToken(),
     version: app.getVersion(),
     canCheckUpdate: useAutoUpdate,
     updateDownloaded,
@@ -642,10 +664,11 @@ function collectSettings() {
   };
 }
 
-function openSettingsWindow() {
+function openSettingsWindow(section) {
   if (settingsWin && !settingsWin.isDestroyed()) {
     settingsWin.show();
     settingsWin.focus();
+    if (section === "play") settingsWin.webContents.send("focus-play-settings");
     return;
   }
   const iconFile = path.join(__dirname, "icon.png");
@@ -670,7 +693,8 @@ function openSettingsWindow() {
     },
   });
   settingsWin.setMenu(null);
-  settingsWin.loadFile(path.join(__dirname, "renderer", "settings.html"));
+  settingsWin.loadFile(path.join(__dirname, "renderer", "settings.html"),
+    section === "play" ? { hash: "playOptions" } : {});
   settingsWin.once("ready-to-show", () => settingsWin.show());
   settingsWin.on("closed", () => {
     settingsWin = null;
@@ -678,7 +702,8 @@ function openSettingsWindow() {
 }
 
 function openStudioWindow(mode) {
-  const key = mode === "outfits" ? "outfits" : "actions";
+  const playing = mode === "play";
+  const key = playing ? "play" : mode === "outfits" ? "outfits" : "actions";
   const existing = studioWins[key];
   if (existing && !existing.isDestroyed()) {
     existing.show();
@@ -687,13 +712,13 @@ function openStudioWindow(mode) {
   }
   const iconFile = path.join(__dirname, "icon.png");
   const studio = new BrowserWindow({
-    width: 860,
-    height: 640,
-    title: key === "outfits" ? "换装预览 · 永雏塔菲桌宠" : "动作预览 · 永雏塔菲桌宠",
+    width: playing ? 990 : 860,
+    height: playing ? 708 : 640,
+    title: playing ? "小菲游乐屋 · 永雏塔菲桌宠" : key === "outfits" ? "换装预览 · 永雏塔菲桌宠" : "动作预览 · 永雏塔菲桌宠",
     show: false,
     resizable: true,
-    minWidth: 720,
-    minHeight: 520,
+    minWidth: playing ? 864 : 720,
+    minHeight: playing ? 610 : 520,
     skipTaskbar: false,
     autoHideMenuBar: true,
     icon: fs.existsSync(iconFile) ? iconFile : undefined,
@@ -706,7 +731,7 @@ function openStudioWindow(mode) {
     },
   });
   studio.setMenu(null);
-  studio.loadFile(path.join(__dirname, "renderer", "studio.html"), { query: { mode: key } });
+  studio.loadFile(path.join(__dirname, "renderer", playing ? "play.html" : "studio.html"), { query: { mode: key } });
   studio.once("ready-to-show", () => studio.show());
   studio.on("closed", () => {
     studioWins[key] = null;
@@ -724,6 +749,7 @@ function createTray() {
   tray = new Tray(image.resize({ width: 16, height: 16 }));
   tray.setToolTip("永雏塔菲桌宠");
   const trayMenu = Menu.buildFromTemplate([
+      { label: "陪小菲玩", click: () => openStudioWindow("play") },
       { label: "设置", click: () => openSettingsWindow() },
       { type: "separator" },
       { label: "退出", click: () => app.quit() },
@@ -760,6 +786,7 @@ if (!gotLock) {
     setTimeout(() => {
       createWindow();
       createTraySafe();
+      startCompanionFeatures();
     }, 400);
   });
 }
@@ -775,6 +802,16 @@ ipcMain.on("move-by", (_event, dx, dy) => {
   if (!win) return;
   const [x, y] = win.getPosition();
   win.setPosition(Math.round(x + dx), Math.round(y + dy));
+});
+
+ipcMain.handle("visit-plan", (event, move, preview) => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents || !win.isVisible() || win.isMinimized()) return null;
+  if (!preview && (powerMonitor.getSystemIdleTime() >= 180 ||
+      [settingsWin, ...Object.values(studioWins)].some(w => w && !w.isDestroyed() && w.isFocused()))) return null;
+  if (!move) return 0;
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  return approachDistance(bounds, area, screen.getCursorScreenPoint());
 });
 
 ipcMain.handle("walk-step", (_event, direction, distance) => {
@@ -927,7 +964,7 @@ ipcMain.on("set-size", (_event, width, height) => {
   applyPetSize(width, height);
 });
 
-ipcMain.on("open-settings", () => openSettingsWindow());
+ipcMain.on("open-settings", (_event, section) => openSettingsWindow(section));
 ipcMain.on("open-studio", (_event, mode) => openStudioWindow(mode));
 
 ipcMain.on("pet-command", (_event, cmd) => {
@@ -960,6 +997,9 @@ ipcMain.handle("set-settings", (_event, partial) => {
   if (typeof next.walkMode === "boolean") {
     saveSettings({ walkMode: next.walkMode });
   }
+  if (visitModes.includes(next.visitMode)) saveSettings({ visitMode: next.visitMode });
+  const games = playPatch(next);
+  if (Object.keys(games).length) saveSettings(games);
   if (typeof next.apiKey === "string") {
     const key = next.apiKey.trim();
     if (key) saveSettings({ deepseekKey: key });
@@ -967,6 +1007,29 @@ ipcMain.handle("set-settings", (_event, partial) => {
   if (Number.isInteger(next.sizeIndex) && PET_SIZE_STEPS[next.sizeIndex]) {
     const [width, height] = PET_SIZE_STEPS[next.sizeIndex];
     applyPetSize(width, height);
+  }
+  if (Number.isFinite(next.scale)) {
+    applyPetScale(next.scale);
+  }
+  if (Number.isFinite(next.opacity)) {
+    saveSettings({ opacity: clampOpacity(next.opacity) });
+  }
+  if (Number.isFinite(next.soundVolume)) {
+    saveSettings({ soundVolume: clampVolume(next.soundVolume) });
+  }
+  if (typeof next.soundMuted === "boolean") {
+    saveSettings({ soundMuted: next.soundMuted });
+  }
+  if (typeof next.soundVoice === "boolean") {
+    saveSettings({ soundVoice: next.soundVoice });
+  }
+  if (typeof next.gaze === "boolean") {
+    gazeEnabled = next.gaze;
+    saveSettings({ gaze: next.gaze });
+  }
+  if (typeof next.autoStart === "boolean") {
+    saveSettings({ autoStart: next.autoStart });
+    applyAutoStart(next.autoStart);
   }
   const snapshot = collectSettings();
   sendToRenderer("settings-changed", snapshot);
@@ -1219,6 +1282,177 @@ ipcMain.handle("import-outfit", async () => {
   const item = describeOutfitDir(dest, true);
   if (!item) return { ok: false, error: "copy-failed" };
   return { ok: true, outfit: item };
+});
+
+// ---------------------------------------------------------------------------
+// 伴随功能：无级缩放 / 开机自启 / 全局热键 / 视线跟随 / AI 状态接口
+// ---------------------------------------------------------------------------
+
+const {
+  SCALE_MIN,
+  SCALE_MAX,
+  clampScale,
+  scaleToSize,
+  widthToScale,
+  clampOpacity,
+  clampVolume,
+} = require("./pet-scale.cjs");
+
+const AGENT_PORT_BASE = 27430;
+
+let gazeTimer = null;
+let gazeEnabled = true;
+let agentServer = null;
+let agentPort = 0;
+const registeredShortcuts = [];
+
+// 当前倍率：优先按窗口实际宽度算（用户可能拖过它），窗口没了就退回设置
+function currentScale() {
+  if (win && !win.isDestroyed()) {
+    const [width] = win.getSize();
+    return widthToScale(width);
+  }
+  return clampScale(loadSettings().scale || 1);
+}
+
+function applyPetScale(value) {
+  const scale = clampScale(value);
+  saveSettings({ scale });
+  if (!win || win.isDestroyed()) return scale;
+  const [width, height] = scaleToSize(scale);
+  applyPetSize(width, height);
+  return scale;
+}
+
+function applyAutoStart(enabled) {
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(enabled), path: process.execPath, args: [] });
+  } catch (error) {
+    console.warn("taffy: 开机自启设置失败", error && error.message);
+  }
+}
+
+function togglePetVisible() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isVisible()) win.hide();
+  else {
+    win.showInactive();
+    win.setAlwaysOnTop(alwaysOnTop, "screen-saver");
+  }
+}
+
+// 全局热键：P 显示/隐藏、S 设置、O 在不透明和半透明之间切
+function registerGlobalShortcuts() {
+  const { globalShortcut } = require("electron");
+  const bind = (accelerator, handler) => {
+    try {
+      if (globalShortcut.register(accelerator, handler)) registeredShortcuts.push(accelerator);
+      else console.warn("taffy: 热键被占用 " + accelerator);
+    } catch (error) {
+      console.warn("taffy: 热键注册失败 " + accelerator, error && error.message);
+    }
+  };
+  bind("CommandOrControl+Alt+P", () => togglePetVisible());
+  bind("CommandOrControl+Alt+S", () => openSettingsWindow());
+  bind("CommandOrControl+Alt+O", () => {
+    const next = clampOpacity(loadSettings().opacity) > 0.8 ? 0.55 : 1;
+    saveSettings({ opacity: next });
+    sendToRenderer("settings-changed", collectSettings());
+  });
+}
+
+// 视线跟随：主进程轮询全局光标，把"相对宠物身体中心的方向"发给渲染层。
+// 只有方向变了才发（省 IPC）；和悬停时的 lastPointer 用同一套 nx / ny 约定：
+// nx 右正、ny 上正。
+function startGazePolling() {
+  if (gazeTimer) return;
+  let last = "";
+  gazeTimer = setInterval(() => {
+    if (!gazeEnabled || !win || win.isDestroyed() || !win.isVisible()) return;
+    let cursor;
+    try {
+      cursor = screen.getCursorScreenPoint();
+    } catch {
+      return;
+    }
+    const bounds = win.getBounds();
+    const cx = bounds.x + bounds.width / 2;
+    const cy = bounds.y + bounds.height * 0.6;
+    const nx = Math.max(-1, Math.min(1, (cursor.x - cx) / 320));
+    const ny = Math.max(-1, Math.min(1, -(cursor.y - cy) / 320));
+    const key = nx.toFixed(2) + "," + ny.toFixed(2);
+    if (key === last) return;
+    last = key;
+    sendToRenderer("tray-command", { cmd: "gaze", nx, ny });
+  }, 90);
+}
+
+function agentToken() {
+  const saved = loadSettings();
+  if (saved.agentToken) return saved.agentToken;
+  const alphabet = "abcdefghijkmnpqrstuvwxyz23456789";
+  let token = "";
+  for (let i = 0; i < 20; i++) token += alphabet[Math.floor(Math.random() * alphabet.length)];
+  saveSettings({ agentToken: token });
+  return token;
+}
+
+// AI 编程代理状态接口。只监听 127.0.0.1，并且要带 token ——
+// 浏览器里的任意网页都可能往 localhost 发 POST，没有 token 就等于谁都能指挥桌宠。
+function startAgentServer() {
+  if (agentServer) return;
+  const { createAgentServer, DEFAULT_PORT } = require("./agent-server.cjs");
+  const token = agentToken();
+  const server = createAgentServer({
+    token,
+    port: AGENT_PORT_BASE || DEFAULT_PORT,
+    onStatus: (payload) => {
+      sendToRenderer("tray-command", { cmd: "agent", state: payload.state, text: payload.text });
+    },
+  });
+  server
+    .listen()
+    .then((boundPort) => {
+      agentServer = server;
+      agentPort = boundPort;
+      // 把端口和 token 落一份到 userData：外部脚本不用再从设置窗口里抄，
+      // 排查"接口起没起来"也有个抓手（GUI 进程的 console.log 在 Windows 上看不见）
+      try {
+        fs.writeFileSync(
+          path.join(app.getPath("userData"), "agent.json"),
+          JSON.stringify({ port: boundPort, token, url: "http://127.0.0.1:" + boundPort + "/status" }, null, 2)
+        );
+      } catch {}
+      console.log("taffy: AI 状态接口 http://127.0.0.1:" + boundPort + "/status");
+    })
+    .catch((error) => {
+      console.warn("taffy: AI 状态接口起不来", error && error.message);
+    });
+  return;
+}
+
+function startCompanionFeatures() {
+  gazeEnabled = loadSettings().gaze !== false;
+  if (loadSettings().autoStart) applyAutoStart(true);
+  registerGlobalShortcuts();
+  startGazePolling();
+  startAgentServer();
+}
+
+app.on("will-quit", () => {
+  if (gazeTimer) {
+    clearInterval(gazeTimer);
+    gazeTimer = null;
+  }
+  if (agentServer) {
+    try {
+      agentServer.close();
+    } catch {}
+    agentServer = null;
+  }
+  try {
+    require("electron").globalShortcut.unregisterAll();
+  } catch {}
 });
 
 ipcMain.handle("remove-outfit", (_event, id) => {

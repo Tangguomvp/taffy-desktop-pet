@@ -1,20 +1,22 @@
 // 聊天回复的格式解析（纯函数，方便 node --test 直接测）。
 // 模型被要求回三行：
 //   第一行 EMOTION:标签
-//   第二行 ACTION:nod|shake|tilt|none
+//   第二行 ACTION 标签，限下方动作或 none
 //   第三行起 台词
 // 但真实回复经常只给其中一行、或者多几个空行，所以这里做宽松解析：
 // 两个标签都可以出现在任意位置、缺失都能忍。
-export const CHAT_ACTIONS = ["nod", "shake", "tilt"];
+export const CHAT_ACTIONS = [
+  "nod", "shake", "tilt", "highFive", "eureka", "offer", "puzzled", "curtsy",
+  "kittenPaws", "pinkyPromise", "twinkle", "doubleHeart", "singleHeart",
+  "blowKiss", "askHug", "rubEyes",
+];
 
 // 允许的同义词，避免模型换词就失效
 const ACTION_ALIAS = {
-  nod: "nod",
+  ...Object.fromEntries(CHAT_ACTIONS.map(id => [id.toLowerCase(), id])),
   yes: "nod",
-  shake: "shake",
   no: "shake",
   refuse: "shake",
-  tilt: "tilt",
   confused: "tilt",
   confused_tilt: "tilt",
   none: "",

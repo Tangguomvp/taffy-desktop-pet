@@ -79,7 +79,7 @@ const html = `<!doctype html>
 ${motion}
 
 const ACTIONS = [
-  { id: "spin",   label: "张臂转圈", ms: 1440, sample: (p) => sampleSpinMotion(p) },
+  { id: "spin",   label: "张臂转圈", ms: spinDuration() * 1000, sample: (p) => sampleSpinMotion(p) },
   { id: "stomp",  label: "跺脚",     ms: 1000, sample: (p) => sampleStompMotion(p) },
   { id: "touch",  label: "害羞摸脸", ms: 3600, sample: (p) => sampleTouchFaceMotion(p) },
   { id: "walk",   label: "走动",     ms: 4000, cycle: true, sample: (p) => sampleWalkMotion(p * (4 / 2.2), 1) },

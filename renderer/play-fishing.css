@@ -1,0 +1,177 @@
+.pond-game {
+  height: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: #e9f8ef;
+  border-radius: 21px;
+  color: #264d54;
+  font-weight: 600;
+  container-type: size;
+  --fin: #ff865e;
+  --scale: #f96548;
+}
+.pond-game[data-gold="true"] { --fin: #ffb01f; --scale: #ffc52d; }
+.pond-hud {
+  height: clamp(43px, 11cqh, 57px);
+  display: flex;
+  align-items: center;
+  padding-inline: 4cqw 2cqw;
+  justify-content: space-between;
+  font-size: clamp(12px, 3.3cqmin, 16px);
+  font-variant-numeric: tabular-nums;
+}
+.pond-hud [data-catch] { color: #3f6a6a; }
+.pond-hud [data-score] { color: var(--berry); }
+.pond-hud [data-pause] {
+  border-radius: 50%;
+  width: 30px;
+  height: 30px;
+  background: white;
+  display: grid;
+  place-items: center;
+}
+.pond-hud [data-pause]:hover:enabled { background: #c1ebdc; }
+.pond-hud [data-pause]:disabled { opacity: .4; }
+.pond-hud [data-pause]::after {
+  content: "";
+  width: 4px;
+  height: 12px;
+  border-inline: 3px solid currentColor;
+}
+.pond-scene {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+  background: #87d8df url("./play-pond.svg") center center / cover no-repeat;
+}
+.pond-water { width: 100%; height: 100%; position: absolute; inset: 0; }
+.pond-cue {
+  position: absolute;
+  left: 50%;
+  top: 10%;
+  padding: 7px 19px;
+  border-radius: 23px;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  font-size: clamp(17px, 4.8cqmin, 23px);
+  background: #fffdf1;
+  box-shadow: 0 3px 0 #37898549, 0 5px 10px #1e756824;
+  letter-spacing: .3px;
+}
+.pond-cue::after {
+  content: "";
+  position: absolute;
+  left: calc(50% - 9px);
+  top: calc(100% - 2px);
+  border-inline: 9px solid transparent;
+  border-top: 11px solid #fffdf1;
+}
+.pond-clock {
+  display: none;
+  position: absolute;
+  bottom: 6%;
+  left: 26%;
+  right: 26%;
+  height: 11px;
+  border-radius: 9px;
+  background: #276273;
+  border: 2px solid white;
+  overflow: hidden;
+}
+.pond-clock::after {
+  content: "";
+  display: block;
+  height: 100%;
+  border-radius: 9px;
+  background: #ffd754;
+  transform-origin: left;
+  animation: pond-clock var(--cast) linear forwards;
+}
+.pond-controls {
+  height: clamp(102px, 24cqh, 132px);
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: clamp(8px, 2.5cqh, 15px);
+  font-size: clamp(12px, 3.3cqmin, 16px);
+}
+.pond-controls [data-reel] {
+  touch-action: manipulation;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: clamp(183px, 51cqw, 240px);
+  height: clamp(40px, 10cqh, 52px);
+  border-radius: 30px;
+  background: #c03862;
+  box-shadow: 0 4px #93274d;
+  color: white;
+  font-size: clamp(15px, 4cqmin, 20px);
+}
+.pond-controls [data-reel] kbd {
+  font: 600 12px "Microsoft YaHei UI", sans-serif;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-bottom-width: 2px;
+  border-radius: 5px;
+}
+.pond-controls [data-reel][aria-disabled=true] { cursor: default; color: #3d6b64; background: #c8e9db; box-shadow: none; }
+.pond-controls [aria-disabled=true] kbd { display: none; }
+.pond-controls [data-reel]:hover[aria-disabled=false] { transform: translateY(-2px); filter: brightness(1.05); }
+.pond-bob { transform-origin: 220px 179px; animation: pond-bob 2.1s ease-in-out infinite; }
+.pond-wave { animation: pond-wave 2.1s ease-out infinite; }
+.pond-fish,.pond-splash { display: none; }
+.pond-shadow { transform: translate(339px,211px) rotate(-11deg); opacity: .38; }
+.pond-game[data-phase=wait] .pond-shadow { animation: pond-swim var(--cast) ease-in-out both; }
+.pond-game[data-phase=wait] [data-reel] { background: #35787b; box-shadow: 0 4px #245659; }
+.pond-game[data-phase=bite] :is(.pond-clock, .pond-splash) { display: block; }
+.pond-game[data-phase=bite] .pond-cue { color: #a0224a; background: #ffec9b; }
+.pond-game[data-phase=bite] .pond-cue::after { border-top-color: #ffec9b; }
+.pond-game[data-phase=bite] .pond-bob { animation: pond-dip .32s ease-in-out infinite alternate; }
+.pond-game[data-phase=bite] .pond-line { transform-origin: 346px 103px; transform: rotate(-10deg); }
+.pond-game[data-phase=bite] .pond-shadow { transform: translate(253px,198px) rotate(23deg); }
+.pond-game[data-phase=bite] .pond-wave { animation-duration: .55s; }
+.pond-game:is([data-phase=hit],[data-phase=miss]) :is(.pond-tackle,.pond-shadow) { display: none; }
+.pond-game[data-phase=hit] .pond-fish {
+  display: block;
+  animation: pond-lift .57s cubic-bezier(.24,.82,.38,1.35) both;
+  filter: drop-shadow(2px 9px 2px #176e7140);
+}
+.pond-game[data-phase=hit] .pond-cue { color: #a43b20; }
+.pond-game[data-phase=miss] .pond-shadow { display: block; animation: pond-escape .7s ease-in forwards; }
+.pond-game[data-phase=paused] .pond-water { opacity: .45; }
+.pond-game[data-phase=paused] .pond-water * { animation-play-state: paused; }
+@keyframes pond-clock { to { transform: scaleX(0); } }
+@keyframes pond-bob {
+  0%,100% { transform: translateY(1px) rotate(-3deg); }
+  50% { transform: translateY(-3px) rotate(4deg); }
+}
+@keyframes pond-wave {
+  from { transform: scale(.57); opacity: .96; }
+  to { transform: scale(1.75); opacity: 0; }
+}
+@keyframes pond-swim {
+  from { transform: translate(490px,126px) rotate(-21deg); opacity: .15; }
+  68% { transform: translate(286px,192px) rotate(-3deg); }
+  to { transform: translate(253px,198px) rotate(23deg); opacity: .45; }
+}
+@keyframes pond-dip {
+  from { transform: translateY(15px) rotate(-11deg); }
+  to { transform: translateY(23px) rotate(11deg); }
+}
+@keyframes pond-lift {
+  from { transform: translate(220px,185px) scale(.4); opacity: .15; }
+  to { transform: translate(213px,140px) rotate(31deg) scale(1.33); opacity: 1; }
+}
+@keyframes pond-escape {
+  from { transform: translate(253px,198px) rotate(23deg); }
+  to { transform: translate(-55px,107px) rotate(14deg); opacity: 0; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .pond-game .pond-water * { animation: none !important; }
+  .pond-game[data-phase=bite] .pond-bob { transform: translateY(19px); }
+  .pond-game[data-phase=hit] .pond-fish { transform: translate(213px,140px) rotate(31deg) scale(1.33); }
+}

@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld("pet", {
   ignoreMouse: (ignore) => ipcRenderer.send("ignore-mouse", ignore),
   moveBy: (dx, dy) => ipcRenderer.send("move-by", dx, dy),
   walkStep: (direction, distance) => ipcRenderer.invoke("walk-step", direction, distance),
+  visitPlan: (move, preview) => ipcRenderer.invoke("visit-plan", move, preview),
   startDrag: (clientX, clientY) => ipcRenderer.send("drag-start", clientX, clientY),
   endDrag: () => ipcRenderer.send("drag-end"),
   loaderDone: () => ipcRenderer.send("loader-done"),
@@ -20,7 +21,12 @@ contextBridge.exposeInMainWorld("pet", {
     ipcRenderer.on("settings-changed", listener);
     return () => ipcRenderer.removeListener("settings-changed", listener);
   },
-  openSettings: () => ipcRenderer.send("open-settings"),
+  openSettings: section => ipcRenderer.send("open-settings", section === "play" ? "play" : undefined),
+  onPlaySettings: cb => {
+    const show = () => cb();
+    ipcRenderer.on("focus-play-settings", show);
+    return () => ipcRenderer.removeListener("focus-play-settings", show);
+  },
   petCommand: (cmd) => ipcRenderer.send("pet-command", cmd),
   openStudio: (mode) => ipcRenderer.send("open-studio", mode),
   studioApplyOutfit: (id) => ipcRenderer.send("studio-apply-outfit", id),

@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 440 660" preserveAspectRatio="none">
+  <title>晴天的猫咪游戏屋</title>
+  <defs>
+    <linearGradient id="wall" x2="0" y2="1">
+      <stop stop-color="#ffdabe"/><stop offset=".65" stop-color="#fff3da"/><stop offset="1" stop-color="#f6cda7"/>
+    </linearGradient>
+    <pattern id="stripes" width="34" height="34" patternUnits="userSpaceOnUse">
+      <rect width="13" height="34" fill="#fff8da" opacity=".29"/>
+      <path d="M23 11q1 5 4 6-3 1-4 6-1-5-4-6 3-1 4-6" fill="#fff8da" opacity=".62"/>
+    </pattern>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#96d9f7"/><stop offset=".58" stop-color="#d5f4fb"/><stop offset="1" stop-color="#fff9df"/>
+    </linearGradient>
+    <linearGradient id="sill" x2="0" y2="1">
+      <stop stop-color="#ffedcc"/><stop offset=".4" stop-color="#ffe9bf"/><stop offset=".45" stop-color="#edb98e"/><stop offset="1" stop-color="#fbd6ae"/>
+    </linearGradient>
+    <linearGradient id="linen">
+      <stop stop-color="#ffe2b7"/><stop offset=".26" stop-color="#fff9db"/><stop offset=".42" stop-color="#ffe3bb"/>
+      <stop offset=".62" stop-color="#fff6d9"/><stop offset=".88" stop-color="#fffcea"/><stop offset="1" stop-color="#ffe6c4"/>
+    </linearGradient>
+    <linearGradient id="rose" x2="0" y2="1">
+      <stop stop-color="#ffb69f"/><stop offset="1" stop-color="#ef8584"/>
+    </linearGradient>
+    <linearGradient id="planks" x2=".12" y2="1">
+      <stop stop-color="#edb891"/><stop offset=".34" stop-color="#ffe4bf"/><stop offset="1" stop-color="#efb895"/>
+    </linearGradient>
+    <linearGradient id="rug" x2="0" y2="1">
+      <stop stop-color="#fff5dc"/><stop offset=".65" stop-color="#fff1cf"/><stop offset="1" stop-color="#ffe5c2"/>
+    </linearGradient>
+    <linearGradient id="cream" x2=".36" y2="1">
+      <stop stop-color="#fffef2"/><stop offset=".5" stop-color="#fff7db"/><stop offset="1" stop-color="#ffd4aa"/>
+    </linearGradient>
+    <linearGradient id="green" x2="1" y2=".45">
+      <stop stop-color="#cde495"/><stop offset=".6" stop-color="#99cd8c"/><stop offset="1" stop-color="#81b494"/>
+    </linearGradient>
+    <path id="arch" d="M52 390V229a168 168 0 0 1 336 0v161Z"/>
+    <clipPath id="view"><use xlink:href="#arch"/></clipPath>
+    <path id="star" d="M0-11 3-4 11-3 5.5 2.4 7 10 0 6.6-7 10-5.5 2.5-11-3-3-4Z"
+      fill="#ffda72" stroke="#f2ae58" stroke-width="2.8" stroke-linejoin="round" paint-order="stroke"/>
+    <path id="spark" d="M0-9Q1-1 6 0 1 1 0 9-1 1-6 0-1-1 0-9" fill="#fffcde"/>
+    <g id="tree">
+      <path fill="#cce7b1" d="M0 0q-4-87 17-91c-4-29 32-44 47-23 17-9 35 7 29 24q26 3 27 37L116 0Z"/>
+      <path fill="#add79e" d="M1 0v-65q14-25 29-10 15-34 36-10 30-7 27 26 35 5 28 59"/>
+      <path d="M33-94q-5-11 8-12-1 9-8 12m3 0q4-9 12-5-6 7-12 5M76-64q4-10 14-6-5 9-14 6M55-54q-10-2-8-12 10 3 8 12" fill="#eaf6b9"/>
+    </g>
+    <g id="curtain" stroke="#e9bd92" stroke-width="1.4" stroke-linejoin="round">
+      <path d="M-8 52Q52 40 117 67C111 135 73 222 35 258q22 27 31 112-12 14-24 4-11 15-22 4-9 13-28 7Z"
+        fill="#cf865b" stroke="none" opacity=".16" transform="translate(5 6)"/>
+      <path d="M-8 52Q52 40 117 67C111 135 73 222 35 258q22 27 31 112-12 14-24 4-11 15-22 4-9 13-28 7Z" fill="url(#linen)"/>
+      <g fill="none" stroke-linecap="round">
+        <path d="M78 69q-4 93-50 179M35 105q4 61-16 130M29 272q16 54 13 101M17 282q7 33 3 96" stroke="#eec19b" opacity=".72"/>
+        <path d="M95 82q-11 84-39 123M8 300l1 57" stroke="#fffef2" stroke-width="5" opacity=".8"/>
+        <path d="M-8 372q19 6 28-7 11 11 22-4 12 10 22-4" stroke="#ffc7ae" stroke-width="3"/>
+      </g>
+      <path d="M-9 39q58-2 126 20Q108 96 90 92 76 111 58 97 43 117 24 103 7 119-9 103Z" fill="url(#cream)"/>
+      <path d="M-8 245q27 8 45-1l4 16q-27 14-49 2Z" fill="url(#rose)" stroke="#da8e77"/>
+      <g transform="translate(37 254) rotate(-9)" fill="url(#rose)" stroke="#de8975">
+        <path d="M-1 2Q-3 21-12 32l10-2 6 6q7-15 2-34m1 2q1 14 14 24v-9l7-2Q14 14 10 1"/>
+        <path d="M1-5q-20-19-20-2-3 20 5 18l15-5Q23 16 24 7l-3-14Q18-19 1-5Z"/>
+        <path d="m-3 0-8-2m17 1 8-3" fill="none"/><rect x="-4" y="-6" width="11" height="13" rx="4" fill="#ffd0af"/>
+      </g>
+    </g>
+    <g id="pennants" stroke-linejoin="round">
+      <path d="M-5 32Q69 126 185 49" fill="none" stroke="#c59170" stroke-width="2"/>
+      <g stroke-width="2">
+        <path d="m2 40 25 20-31 17Z" fill="#ffca69" stroke="#f6af5e"/>
+        <path d="m35 65 29 10-24 25Z" fill="#ffa39b" stroke="#ed9288"/>
+        <path d="m73 77 28 1-13 31Z" fill="#88d5c3" stroke="#72c3b7"/>
+        <path d="m111 77 28-7-6 33Z" fill="#ffdb83" stroke="#ffc46f"/>
+        <path d="m148 67 26-13 2 33Z" fill="#ffa99c" stroke="#f18f85"/>
+      </g>
+      <path stroke="#fff9dd" fill="none" stroke-width="2.5" d="m38 84 14-13M39 92l19-19m56 7 24-6m-21 10 20-5"/>
+      <g fill="#ffefd5"><circle cx="159" cy="66" r="2.5"/><circle cx="170" cy="71" r="2.5"/><circle cx="169" cy="61" r="2.5"/></g>
+      <use xlink:href="#spark" transform="translate(87 88) scale(.72)"/>
+    </g>
+    <g id="paw" fill="#ffbc9e">
+      <path d="M0 0c-3 0-8 5-7 8s5 1 7 1 6 2 7-1S3 0 0 0"/>
+      <ellipse cx="-9" cy="-2" rx="2.4" ry="3.2" transform="rotate(-26 -9 -2)"/>
+      <ellipse cx="-3.5" cy="-6" rx="2.4" ry="3.2"/>
+      <ellipse cx="3.5" cy="-6" rx="2.4" ry="3.2"/>
+      <ellipse cx="9" cy="-2" rx="2.4" ry="3.2" transform="rotate(26 9 -2)"/>
+    </g>
+  </defs>
+
+  <!-- 墙纸、拱窗和窗外的早晨 -->
+  <rect width="440" height="475" fill="url(#wall)"/>
+  <rect width="440" height="435" fill="url(#stripes)"/>
+  <use xlink:href="#arch" fill="none" stroke="#e5ae83" stroke-width="33" opacity=".7"/>
+  <use xlink:href="#arch" fill="none" stroke="#fff6da" stroke-width="29"/>
+  <use xlink:href="#arch" fill="url(#sky)" stroke="#efc8a3" stroke-width="8"/>
+  <g clip-path="url(#view)">
+    <path d="M32 187Q52 149 78 157C78 117 131 118 138 151Q164 142 171 170Q202 167 207 187ZM260 239q8-22 29-21 5-24 32-20c10-48 73-50 80-9l16 50Z"
+      fill="#fffef3" opacity=".9"/>
+    <path d="M69 205h66m153-54h27m-186 70h21m167 33h40" stroke="#fffef3" stroke-width="6" stroke-linecap="round" opacity=".83"/>
+    <path d="M29 373Q134 277 240 314 331 260 420 278v126H29" fill="#d5ecce"/>
+    <use xlink:href="#tree" transform="translate(26 392) scale(1.16)"/>
+    <use xlink:href="#tree" transform="translate(417 398) scale(-1.19 1.05)"/>
+    <path fill="#e6efb2" d="M12 411v-65q28-25 64 2 29-11 34 11c21-18 45-3 46 13q32-11 44 6l53 4q12-31 41-16 8-35 41-20 12-32 34-23 28-32 50-7v90Z"/>
+    <path d="M230 41v348M60 211h334" stroke="#c0b89e" opacity=".35" stroke-width="13"/>
+    <path d="M227 41v348M60 208h334" stroke="#fff9e4" stroke-width="11"/>
+    <path fill="#fff" opacity=".22" d="M177 13h48L27 359h-48ZM236 13h14L52 359H38ZM417 59h91L316 398h-91Z"/>
+  </g>
+  <rect x="24" y="394" width="392" height="16" rx="6" fill="#cf956f" opacity=".23"/>
+  <rect x="21" y="383" width="398" height="17" rx="6" fill="url(#sill)" stroke="#e5ac82" stroke-width="1.5"/>
+  <path d="M29 386h382" stroke="#fff8df" stroke-width="3" stroke-linecap="round"/>
+  <use xlink:href="#curtain"/>
+  <use xlink:href="#curtain" transform="translate(440) scale(-1 1)"/>
+  <use xlink:href="#pennants"/>
+  <use xlink:href="#pennants" transform="translate(440) scale(-1 1)"/>
+  <g stroke="#ce946f" stroke-width="1.6">
+    <path d="M89 105v33m267-32v65M49 87v93m348-93v47" stroke-dasharray="3 3"/>
+  </g>
+  <use xlink:href="#star" transform="translate(89 141) rotate(-15)"/>
+  <use xlink:href="#star" transform="translate(356 174) rotate(10) scale(1.15)"/>
+  <use xlink:href="#star" transform="translate(49 182) rotate(9) scale(.83)"/>
+  <use xlink:href="#star" transform="translate(397 136) rotate(-8) scale(.78)"/>
+
+  <!-- 地板与地毯 -->
+  <path d="M0 432h440v19H0" fill="url(#sill)" stroke="#e4ab81" stroke-width="1.4"/>
+  <path d="M0 451h440v209H0Z" fill="url(#planks)"/>
+  <g stroke="#df9f78" fill="none" opacity=".45">
+    <path d="M0 451h440M0 476h440M0 514h440M0 563h440M0 624h440" stroke-width="1.5"/>
+    <path d="M133 451l-14 25m176-25 13 25M55 476l-31 38m198-38v38m131-38 29 38M128 514l-28 49m210-49 32 49M42 563l-53 61m239-61v61m173-61 49 61M105 624l-14 36m224-36 18 36"/>
+    <path d="M59 461h54m-96 37h53m-27 4h42m286-8h48m-12-4h31M0 547h36m372 4h32M9 591h41m-9 4h32m323 15h43M0 640h72m-26 5h27m293-3h40m-74 8h55" stroke-width="2" stroke-linecap="round" opacity=".7"/>
+  </g>
+  <path d="m53 452 146-1L26 570H0v-72Zm159 0h163L181 588H23Z" opacity=".42" fill="#fffbd4"/>
+  <ellipse cx="220" cy="567" rx="207" ry="71" fill="#d58e68" opacity=".38"/>
+  <ellipse cx="220" cy="559" rx="204" ry="72" fill="#e7817d"/>
+  <ellipse cx="220" cy="553" rx="204" ry="72" fill="url(#rose)"/>
+  <ellipse cx="220" cy="553" rx="195" ry="66" stroke="#fff5d5" stroke-width="2" stroke-dasharray="5 6" stroke-linecap="round" fill="none"/>
+  <ellipse cx="220" cy="551" rx="183" ry="59" fill="url(#rug)" stroke="#fff7e8" stroke-width="3"/>
+  <ellipse cx="220" cy="551" rx="173" ry="53" fill="none" stroke="#ffcfac" stroke-width="2.5"/>
+  <use xlink:href="#paw" transform="translate(80 542) rotate(-20) scale(1 .74)"/>
+  <use xlink:href="#paw" transform="translate(360 542) rotate(20) scale(1 .74)"/>
+  <use xlink:href="#paw" transform="translate(127 580) rotate(-16) scale(.95 .7)"/>
+  <use xlink:href="#paw" transform="translate(313 580) rotate(16) scale(.95 .7)"/>
+
+  <!-- 左边书堆上的小猫玩偶 -->
+  <ellipse cx="46" cy="478" rx="64" ry="10" fill="#ce8c64" opacity=".28"/>
+  <g stroke-width="1.5" stroke-linejoin="round">
+    <rect x="-7" y="454" width="95" height="21" rx="5" fill="#ffad82" stroke="#e78e72"/>
+    <path d="M20 458h65v13H20" fill="#fff6d8" stroke="#f5bb8d"/>
+    <path d="M25 464h36m10 3h13" stroke="#ebbe97"/>
+    <g transform="rotate(-4 50 444)">
+      <rect x="4" y="433" width="78" height="20" rx="4" fill="#95d5c1" stroke="#6db495"/>
+      <path d="M22 437h57v12H22" fill="#ffefd4" stroke="#bcce9a"/>
+      <path d="M29 442h45" stroke="#eac3a1"/>
+      <path d="M12 434v18m4-18v18" stroke="#fff5c6"/>
+      <path d="M57 444h12v22l-6-4-6 4Z" fill="#ff968b" stroke="#db7e75"/>
+    </g>
+    <g stroke="#ce8e66" stroke-linecap="round">
+      <path d="M68 428q21 7 20-9-1-9-8-5" fill="none" stroke-width="9"/>
+      <path d="M68 428q21 7 20-9-1-9-8-5" fill="none" stroke="#ffbc78" stroke-width="6"/>
+      <path d="M29 396q-18 36 0 38h35q14-2-2-38" fill="#ffb772"/>
+      <ellipse cx="46" cy="420" rx="14" ry="13" fill="#fff3d6" stroke="none"/>
+      <path d="M14 381q-1-28 5-28l16 12q9-3 19-1l15-13q5-1 6 24c17 40-64 44-61 6Z" fill="url(#cream)"/>
+      <path d="M15 381q0-29 4-27l16 12q12-3 20-1l14-13q4 0 5 24-7 10-16 10-12 0-13-16-13 23-30 11" fill="#ffc483" stroke="none"/>
+      <path d="m19 371 1-11 9 8Zm42-4 7-9 2 12Z" stroke="none" fill="#fa9388"/>
+      <path d="M28 405q13 8 35 0l-1 4q-12 7-33 1Z" fill="#ff9284"/>
+      <circle cx="46" cy="412" r="4" fill="#ffe88b"/>
+      <ellipse cx="29" cy="430" rx="9" ry="6" fill="#fff1d8"/>
+      <ellipse cx="60" cy="430" rx="9" ry="6" fill="#fff1d8"/>
+      <path d="M30 390q4 5 7 0m16-1q3 5 7 0m-20 6q3 3 5-1 3 4 5 0" fill="none" stroke="#895f4b" stroke-width="2.5"/>
+      <path d="M25 395h5m30-1h5" stroke="#ffad97" stroke-width="4"/>
+    </g>
+  </g>
+
+  <!-- 阳光下的盆栽 -->
+  <ellipse cx="401" cy="475" rx="48" ry="9" fill="#ce8c64" opacity=".32"/>
+  <g fill="url(#green)" stroke="#79ac85" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M399 434q0-43-7-74m8 66q7-26 30-40m-31 45q-5-27-40-44" fill="none" stroke-width="4"/>
+    <path d="M394 381q-35-14-9-51 30 23 9 51Zm7 36q5-44 49-42-8 40-49 42Zm-10-11q-38 5-53-34 40-4 53 34Z"/>
+    <path d="M388 420q-26 23-59-4 26-29 59 4Zm25-34q-19-26 24-44 8 36-24 44Z"/>
+    <path d="M394 381l-8-36m15 72 35-32m-45 21-40-27m37 41-46-4m71-30 17-31" fill="none" stroke="#7fae7a"/>
+  </g>
+  <g stroke="#db9071" stroke-width="1.6">
+    <path d="M366 423q4 42 10 47 17 8 48 0 5-3 10-47Z" fill="url(#cream)"/>
+    <rect x="362" y="421" width="75" height="14" rx="6" fill="url(#rose)"/>
+    <path d="M371 425h57" stroke="#ffdbb7" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <use xlink:href="#paw" transform="translate(400 454) rotate(12) scale(1.2)"/>
+  <use xlink:href="#spark" transform="translate(78 237) scale(1.14)"/>
+  <use xlink:href="#spark" transform="translate(104 218) scale(.7)"/>
+  <use xlink:href="#spark" transform="translate(375 296) scale(1.2)"/>
+  <use xlink:href="#spark" transform="translate(337 277) scale(.67)"/>
+  <use xlink:href="#spark" transform="translate(118 422) scale(1.4)"/>
+  <use xlink:href="#spark" transform="translate(328 457) scale(1.1)"/>
+</svg>

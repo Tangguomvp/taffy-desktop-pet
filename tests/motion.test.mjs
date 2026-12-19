@@ -12,6 +12,7 @@ import {
   sampleBowMotion,
   sampleDanceMotion,
   sampleIdleMotion,
+  sampleLookAroundMotion,
   sampleNodMotion,
   sampleShakeMotion,
   sampleSpinMotion,
@@ -186,22 +187,26 @@ test("idle motion keeps a living asymmetry instead of mirrored arm swings", () =
   assert.ok(Math.abs(pose.headY) > 0.001);
 });
 
-test("spin anticipates backwards, opens the silhouette, and lands softly", () => {
+test("spin turns while standing still: no hop, no crouch, feet never leave the floor", () => {
   const anticipation = sampleSpinMotion(0.08);
   const middle = sampleSpinMotion(0.55);
   const landed = sampleSpinMotion(1);
 
-  assert.ok(anticipation.turns < 0);
+  assert.ok(anticipation.turns < 0, "wind up against the turn first");
   assert.ok(middle.turns > 0.45 && middle.turns < 0.75);
-  assert.ok(middle.armOpen > 0.85);
-  assert.ok(middle.centerY > 0.2);
-  assert.ok(middle.legR > 0.35 && middle.kneeR < -0.7, "spin lifts a bent leg for a readable twirl");
-  assert.ok(middle.legRZ < -0.12, "spin opens the lifted leg sideways so the foot stays in silhouette");
+  assert.ok(middle.armOpen > 0.85, "arms open for the twirl silhouette");
+
+  // 站着转：整段不该有抬腿、屈膝、离地
+  for (const p of [0, 0.08, 0.3, 0.55, 0.7, 0.8, 0.9, 0.95, 1]) {
+    const pose = sampleSpinMotion(p);
+    near(pose.centerY, 0, 1e-9, `spin@${p} 重心不该上下`);
+    for (const key of ["legR", "legL", "kneeR", "kneeL", "footR", "footL"]) {
+      near(pose[key], 0, 1e-9, `spin@${p}.${key} 脚不该动`);
+    }
+  }
+
   near(landed.turns, 1);
-  near(landed.centerY, 0);
   near(landed.armOpen, 0);
-  near(landed.legR, 0);
-  near(landed.kneeR, 0);
 });
 
 test("face touch follows a curved approach, holds, then fully releases", () => {
@@ -468,15 +473,31 @@ function frontZAt(x, y) {
   return row.z[bucket];
 }
 
+// 掌心那一面离腕骨多远（tools/qa-wrist.js 实测 0.29~0.30）。
+// 掌心朝后（贴脸）时，真正会插进身体的是掌面，不是腕骨，所以间隙要扣掉这一段。
+const PALM_DEPTH = 0.3;
+
+// 某个手位声明里，这一侧掌心朝后的分量（0 = 掌面没有往身体方向让出空间）
+function palmBackOffset(spec, side) {
+  if (!spec) return 0;
+  const palm = spec[side === "R" ? "palmR" : "palmL"] || spec.palm;
+  if (!palm) return 0;
+  return PALM_DEPTH * Math.max(0, -(Number(palm.z) || 0));
+}
+
 test("hand targets stay outside the body surface instead of clipping into it", () => {
-  // touchFace 是"手贴在脸上"的动作，允许贴到 0 间隙；其余手势必须留 0.3 以上
-  const minClearance = { touchFace: -0.01 };
-  for (const [name, sides] of Object.entries(GESTURE_TARGETS)) {
+  // touchFace / hairTuck 是"手要贴到脸/头发上"的动作，允许贴到 0 间隙；
+  // 其余手势必须留 0.3 以上（不然会插进身体）
+  const minClearance = { touchFace: -0.01, hairTuck: -0.01 };
+  for (const [name, spec] of Object.entries(GESTURE_TARGETS)) {
     const need = minClearance[name] ?? 0.3;
-    for (const [side, target] of Object.entries(sides)) {
+    // 只认 R / L：palm、palmR、palmL、finger 是朝向声明，不是手位
+    for (const side of ["R", "L"]) {
+      const target = spec[side];
+      if (!target) continue;
       const front = frontZAt(target.x, target.y);
       if (front == null) continue;
-      const clearance = target.z - front;
+      const clearance = target.z - palmBackOffset(spec, side) - front;
       assert.ok(
         clearance >= need,
         name + "/" + side + " 的手离体表只有 " + clearance.toFixed(2) + "（会穿模）"
@@ -486,7 +507,7 @@ test("hand targets stay outside the body surface instead of clipping into it", (
 });
 
 test("two-handed gestures keep the wrists far enough apart that the hands cannot cross", () => {
-  for (const name of []) {
+  for (const name of Object.keys(GESTURES).filter(id => GESTURES[id].arms === "both")) {
     const base = GESTURE_TARGETS[name];
     let closest = Infinity;
     for (let i = 0; i <= 100; i++) {
@@ -513,11 +534,13 @@ test("two-handed gestures keep the wrists far enough apart that the hands cannot
 
 test("dance drives the hands through IK targets instead of raw elbow angles", () => {
   assert.ok(sampleDanceMotion(0.5).handW > 0.8, "跳舞全程双手叉腰要走 IK");
-  for (const [name, sides] of Object.entries(BODY_HANDS)) {
-    for (const [side, target] of Object.entries(sides)) {
+  for (const [name, spec] of Object.entries(BODY_HANDS)) {
+    for (const side of ["R", "L"]) {
+      const target = spec[side];
+      if (!target) continue;
       const front = frontZAt(target.x, target.y);
       if (front == null) continue;
-      const clearance = target.z - front;
+      const clearance = target.z - palmBackOffset(spec, side) - front;
       assert.ok(
         clearance >= 0.3,
         name + "/" + side + " 的手离体表只有 " + clearance.toFixed(2) + "（会穿模）"
@@ -544,10 +567,30 @@ test("dancing keeps the feet on or above the floor at every phase", () => {
   }
 });
 
+test("look around turns the head both ways without touching the feet", () => {
+  const left = sampleLookAroundMotion(0.26);
+  const right = sampleLookAroundMotion(0.75);
+  assert.ok(left.headY > 0.25, "先往一边看");
+  assert.ok(right.headY < -0.25, "再往另一边看");
+  assert.ok(left.upperY > 0 && right.upperY < 0, "肩膀要跟着转一点");
+  for (let i = 0; i <= 100; i++) {
+    const pose = sampleLookAroundMotion(i / 100);
+    for (const key of ["legR", "legL", "kneeR", "kneeL", "footR", "footL"]) {
+      near(pose[key], 0, 1e-9, `lookAround@${i / 100}.${key} 脚不该动`);
+    }
+    near(pose.centerY, 0, 1e-9, `lookAround@${i / 100} 重心不该上下`);
+  }
+  assert.equal(sampleLookAroundMotion(0).headY, 0);
+  assert.equal(sampleLookAroundMotion(1).headY, 0);
+});
+
 test("action registry stays in sync with the curves and the menu", () => {
   const ids = ACTIONS.map((spec) => spec.id);
   assert.equal(new Set(ids).size, ids.length, "动作 id 不能重复");
-  const expected = ["idle", "wave", "dance", "bow", "nod", "shake", "tilt", "spin", "touch", "stomp", "walk"];
+  const expected = [
+    "idle", "wave", "peace", "dance", "bow", "nod", "shake", "tilt",
+    "lookAround", "spin", "touch", "stomp", "walk",
+  ];
   for (const id of expected) assert.ok(ids.includes(id), "菜单缺少动作 " + id);
   for (const spec of ACTIONS) {
     assert.ok(spec.name && spec.name.length > 0, spec.id + " 缺少中文名");

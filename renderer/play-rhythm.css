@@ -1,0 +1,195 @@
+.rhythm-game {
+  height: 100%;
+  container-type: size;
+  display: grid;
+  grid-template-rows: auto minmax(0,1fr) auto;
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: 22px;
+  background: linear-gradient(115deg,#432850,#2f2045);
+  color: #fff9f1;
+  font-weight: 600;
+  outline: none;
+  -webkit-app-region: no-drag;
+}
+.rhythm-intro, .rhythm-hud, .rhythm-footer {
+  padding: 0 4cqw;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: clamp(14px, 3.65cqmin, 18px);
+  font-variant-numeric: tabular-nums;
+}
+.rhythm-intro, .rhythm-hud {
+  position: relative;
+  height: clamp(48px, 12cqh, 64px);
+  gap: 2cqw;
+}
+.rhythm-intro svg { width: 7.5cqmin; height: 7.5cqmin; color: #ffe096; }
+.rhythm-intro small { margin-left: auto; letter-spacing: .6px; color: #ffcfdb; }
+.rhythm-intro b, .rhythm-hud b { font-size: 1.25em; color: #ffdd87; }
+.rhythm-hud b.goal { color: #86f7cf; }
+.rhythm-hud i {
+  position: absolute;
+  bottom: 0; left: 0; height: 3px; width: 0;
+  background: linear-gradient(90deg,#ffa7bb,#ffde89);
+  border-radius: 0 4px 4px 0;
+  transition: width .12s;
+}
+.rhythm-hud button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid #fff4;
+  border-radius: 50%;
+  background: #fff1;
+}
+.rhythm-hud button:enabled:hover { background: #fff3; }
+.rhythm-hud button:disabled { opacity: .45; }
+.rhythm-hud button::before {
+  content: "";
+  width: 4px;
+  height: 12px;
+  border-inline: 3px solid;
+}
+.rhythm-lanes {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  padding-inline: 4%;
+  background:
+    radial-gradient(ellipse at 50% 0%,#e195e12c,transparent 70%),
+    radial-gradient(#fffbfb52 .85px, transparent 1px) 0 0/27px 27px,
+    linear-gradient(#4c325f,#553968 70%,#412950);
+  overflow: hidden;
+}
+.rhythm-lanes::after {
+  content: "";
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#442752a8,transparent 14%);
+}
+.rhythm-game [data-rhythm-lane] {
+  --size: clamp(52px, 16.8cqmin, 86px);
+  --light: color-mix(in srgb, currentColor 15%, transparent);
+  position: relative;
+  border-inline: 1px solid #ffecf221;
+  color: #ff9bac;
+  background: linear-gradient(transparent, var(--light) 79%, transparent);
+  touch-action: none;
+}
+.rhythm-game [data-rhythm-lane="1"] { color: #80ebda; }
+.rhythm-game [data-rhythm-lane="2"] { color: #ffda7d; }
+.rhythm-game [data-rhythm-lane]:active:enabled { transform: none !important; }
+.rhythm-game [data-rhythm-lane]:hover:enabled { background-color: #ffffff0a; }
+.rhythm-game [data-rhythm-lane]:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.rhythm-game [data-rhythm-lane]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  height: 76%;
+  left: 50%;
+  border-left: 2px dashed var(--light);
+}
+.rhythm-game [data-rhythm-lane]::after {
+  content: "";
+  position: absolute;
+  top: 76%;
+  height: 2px;
+  inset-inline: 0;
+  background: currentColor;
+  opacity: .38;
+}
+.rhythm-ring, .rhythm-note {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  translate: -50% -50%;
+  pointer-events: none;
+}
+.rhythm-ring {
+  top: 76%;
+  width: var(--size);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 3px solid currentColor;
+  outline: 1px solid var(--light);
+  outline-offset: 5px;
+  background: #382043;
+  box-shadow: inset 0 0 13px var(--light), 0 0 18px var(--light);
+}
+.rhythm-game [data-ready] .rhythm-ring {
+  background: color-mix(in srgb, currentColor 37%, #382043);
+  border-color: white;
+  box-shadow: 0 0 19px currentColor;
+}
+.rhythm-note {
+  width: calc(.84 * var(--size));
+  filter: drop-shadow(0 2px 1px #38134960) drop-shadow(0 0 9px var(--light));
+}
+.rhythm-note svg { display: block; width: 100%; }
+.rhythm-note::before, .rhythm-note::after {
+  content: "";
+  position: absolute;
+  width: 23%; height: 29%;
+  left: -16%; top: -12%;
+  background: #fff5d6;
+  clip-path: polygon(50% 0,63% 34%,100% 50%,63% 61%,50% 100%,37% 61%,0 50%,37% 34%);
+}
+.rhythm-note::after { left: 100%; top: 66%; scale: .68; }
+.rhythm-game [data-rhythm-lane] kbd {
+  position: absolute;
+  bottom: 2%;
+  left: 50%;
+  translate: -50% 0;
+  font: 800 clamp(15px,4cqmin,20px)/1.3 Arial, sans-serif;
+  color: currentColor;
+  border: 1px solid;
+  border-bottom-width: 3px;
+  width: 2.15em;
+  border-radius: 8px;
+  background: #382043c9;
+}
+.rhythm-game [data-ready] kbd { background: var(--light); color: white; }
+.rhythm-grade {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  inset-inline: 0;
+  font-size: clamp(15px,4.4cqmin,22px);
+  color: #fff4ab;
+  text-shadow: 0 2px 3px #432050, 0 0 7px #3e203c;
+  opacity: 0;
+  pointer-events: none;
+}
+.rhythm-grade.miss { color: #ffccd2; }
+.rhythm-cover {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  background: #2d1733a6;
+  display: grid;
+  place-items: center;
+  font-size: clamp(24px,6cqmin,32px);
+}
+.rhythm-footer {
+  height: clamp(56px, 14cqh, 76px);
+  gap: 2cqw;
+  font-size: clamp(13px,3.36cqmin,16px);
+  color: #ffe8e8;
+}
+.rhythm-game[data-phase="playing"] .rhythm-footer { justify-content: center; }
+.rhythm-footer button {
+  flex: none;
+  padding: .66em 1.3em;
+  border-radius: 28px;
+  font-size: 1.1em;
+  font-weight: 800;
+  background: #ffda8a;
+  color: #532e40;
+  box-shadow: 0 3px #de8a72;
+}
+.rhythm-footer button:hover { background: #ffe7a7; }
+.rhythm-game button:focus-visible { outline-color: white; }

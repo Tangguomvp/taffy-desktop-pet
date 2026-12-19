@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8" />
+<script type="importmap">
+{ "imports": { "three": "../node_modules/three/build/three.module.js", "three/addons/": "./vendor/jsm/" } }
+</script>
+<style>html,body{margin:0;background:#2b2b33;overflow:hidden}</style>
+</head><body>
+<script type="module">
+import * as THREE from "three";
+import { loadModel } from "./model-loader.mjs";
+import { armStagesForPose } from "./pose.mjs";
+import { applyFingers, applyMeetStages, applyPinch, applyWrist, fingerFK, gestureMeet, gesturePalm, gestureShape, measureHandFrames, pinchTarget, resolveGesture, solveWrist } from "./arm-ik.mjs";
+import { gestureMotion } from "./actions.mjs";
+
+const url = new URL("../models/taffy1883/taffy.pmx", import.meta.url).href;
+
+try {
+  const mesh = await loadModel(url);
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x2b2b33);
+  scene.add(mesh);
+  mesh.updateMatrixWorld(true);
+
+  const find = (n) => mesh.skeleton.bones.find((b) => b.name === n) || null;
+  const handOf = (side) => {
+    const p = side === "R" ? "右" : "左";
+    const h = find(p + "手首");
+    const t = find(p + "手先");
+    const th = find(p + "親指１");
+    return h && t && th ? { hand: h, tip: t, thumb: th } : null;
+  };
+  const sides = { R: handOf("R"), L: handOf("L") };
+  if (!sides.R || !sides.L) throw new Error("hand bones missing");
+  const hand = sides.R.hand;
+
+  const meshQ = new THREE.Quaternion();
+  mesh.getWorldQuaternion(meshQ);
+  const meshInv = meshQ.clone().invert();
+  const origin = new THREE.Vector3().setFromMatrixPosition(mesh.matrixWorld);
+  const modelPos = (b) => new THREE.Vector3().setFromMatrixPosition(b.matrixWorld).sub(origin).applyQuaternion(meshInv);
+
+  // 走生产路径量（含手指链），这样这块 QA 页测的就是真实实现
+  const frames = measureHandFrames(mesh);
+  const frame = frames.R;
+  let activeSide = "R";
+  const handWorld = new THREE.Vector3().setFromMatrixPosition(hand.matrixWorld);
+
+  const camera = new THREE.PerspectiveCamera(26, 400 / 400, 0.1, 100);
+  camera.position.copy(handWorld).add(new THREE.Vector3(0, 0.15, 4.2));
+  camera.lookAt(handWorld);
+
+  scene.add(new THREE.AmbientLight(0xfff4ea, 1.6));
+  const key = new THREE.DirectionalLight(0xffffff, 1.9);
+  key.position.set(2, 4, 6);
+  scene.add(key);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(1);
+  renderer.setSize(400, 400);
+  document.body.appendChild(renderer.domElement);
+
+  const parentQ = new THREE.Quaternion();
+  const parentModelQof = (h) => {
+    h.parent.getWorldQuaternion(parentQ);
+    return meshInv.clone().multiply(parentQ);
+  };
+
+  function showPalm(palm) {
+    const parts = sides[activeSide];
+    if (!palm) {
+      parts.hand.quaternion.identity();
+    } else {
+      const local = solveWrist(frames[activeSide], { palm }, parentModelQof(parts.hand));
+      parts.hand.quaternion.copy(local || new THREE.Quaternion());
+    }
+    mesh.updateMatrixWorld(true);
+    // 相机跟着这一侧的手走
+    const at = new THREE.Vector3().setFromMatrixPosition(parts.hand.matrixWorld);
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.15, 4.2));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+  }
+
+  // 把右臂摆成某个手势的解算姿态，相机推到脸前——用来看手掌会不会陷进脸/腮帮子
+  function poseGesture(name, wristOn) {
+    const solved = resolveGesture(name, { weight: 1 });
+    const arm = find("右腕D");
+    const elbow = find("右ひじD");
+    const shoulder = find("右肩D");
+    if (solved.R) {
+      arm.rotation.set(solved.R.upper.x, solved.R.upper.y, solved.R.upper.z);
+      elbow.rotation.set(solved.R.elbow.x, solved.R.elbow.y, solved.R.elbow.z);
+    }
+    if (shoulder) shoulder.rotation.z = 0;
+    if (!wristOn) {
+      hand.quaternion.identity();
+    }
+    mesh.updateMatrixWorld(true);
+    if (wristOn && solved.R) {
+      const local = solveWrist(frames.R, { palm: { x: 0, y: 0, z: -1 } }, parentModelQof(hand));
+      hand.quaternion.copy(local || new THREE.Quaternion());
+      mesh.updateMatrixWorld(true);
+    }
+    const head = find("頭");
+    const at = new THREE.Vector3().setFromMatrixPosition(head.matrixWorld).add(new THREE.Vector3(-0.5, 0.5, 0));
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.2, 3.4));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+  }
+
+  // 手掌厚度：静止时"手附近"的顶点在掌心法线方向上的投影范围。
+  // maxAlong = 掌心那一面离腕骨多远；touchFace 让掌心朝 -Z，所以掌心面 z = 目标 z - maxAlong。
+  function measurePalmDepth(parts, frame) {
+    const ws = new THREE.Vector3().setFromMatrixPosition(parts.hand.matrixWorld);
+    let lo = Infinity;
+    let hi = -Infinity;
+    const tmp = new THREE.Vector3();
+    mesh.traverse((o) => {
+      if (!o.isMesh) return;
+      const pos = o.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i);
+        o.localToWorld(tmp);
+        if (tmp.distanceTo(ws) > 1.05) continue;
+        const d = tmp.clone().sub(ws).dot(frame.palm);
+        if (d < lo) lo = d;
+        if (d > hi) hi = d;
+      }
+    });
+    return { palmSide: +hi.toFixed(3), backSide: +lo.toFixed(3) };
+  }
+
+  // 真实动作特写：完全走生产路径（曲线 → IK → 腕部 → 手指），把相机贴到右手上
+  function poseAction(name, progress) {
+    const motion = gestureMotion(name, progress) || {};
+    const weight = Math.min(1, Math.max(0, motion.weight || 0));
+    const solved = resolveGesture(name, motion);
+    const arm = find("右腕D");
+    const elbow = find("右ひじD");
+    const shoulder = find("右肩D");
+    if (solved.R) {
+      arm.rotation.set(solved.R.upper.x, solved.R.upper.y, solved.R.upper.z);
+      elbow.rotation.set(solved.R.elbow.x, solved.R.elbow.y, solved.R.elbow.z);
+    }
+    if (shoulder) shoulder.rotation.z = -(motion.shoulderR || 0);
+    mesh.updateMatrixWorld(true);
+    const stages = armStagesForPose({ gestureName: name, gesture: motion, stomp: {}, body: {} });
+    applyWrist(mesh, frames, stages, { matricesReady: true });
+    applyFingers(mesh, frames, stages);
+    mesh.updateMatrixWorld(true);
+    const at = new THREE.Vector3().setFromMatrixPosition(sides.R.hand.matrixWorld);
+    at.y += 0.18;
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.05, 3.0));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+    return weight;
+  }
+
+  // 手型对照：把手抬到招手位、掌心朝观众，再套各种手型
+  function poseShape(name) {
+    const side = activeSide;
+    const p = side === "R" ? "右" : "左";
+    const parts = sides[side];
+    // 只摆右手臂（手势目标点只有右手）；左手保持静止，光验手指就够
+    if (side === "R") {
+      const solved = resolveGesture("wave", { weight: 1 });
+      const arm = find("右腕D");
+      const elbow = find("右ひじD");
+      if (solved.R) {
+        arm.rotation.set(solved.R.upper.x, solved.R.upper.y, solved.R.upper.z);
+        elbow.rotation.set(solved.R.elbow.x, solved.R.elbow.y, solved.R.elbow.z);
+      }
+      mesh.updateMatrixWorld(true);
+      const local = solveWrist(frames.R, { palm: { x: 0, y: 0, z: 1 } }, parentModelQof(parts.hand));
+      parts.hand.quaternion.copy(local || new THREE.Quaternion());
+      mesh.updateMatrixWorld(true);
+    }
+    const shape = { R: null, L: null };
+    shape[side] = name;
+    const changed = applyFingers(mesh, frames, [{ shape, weight: 1 }]);
+    mesh.updateMatrixWorld(true);
+    // 把手骨和指尖一起算包围盒，取景才不会把手指切掉
+    const box = new THREE.Box3();
+    for (const key of ["手首", "手先"]) {
+      const b = find(p + key);
+      if (b) box.expandByPoint(new THREE.Vector3().setFromMatrixPosition(b.matrixWorld));
+    }
+    box.expandByPoint(new THREE.Vector3().setFromMatrixPosition(parts.hand.matrixWorld));
+    const at = box.getCenter(new THREE.Vector3());
+    // 手只有 0.6~0.7 个单位长，固定拉到 3.4 才看得清整只手（fov 26）
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.05, 3.4));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+    return changed;
+  }
+
+  // 指尖到手腕的距离：伸直 ≈ 全长，弯曲后明显变短。
+  // 比看渲染图可靠——手型对不对是几何事实，不是观感。
+  const TIP_NAMES = { index: "人指先", middle: "中指先", ring: "薬指先", pinky: "小指先", thumb: "親指先" };
+  function fingerTips() {
+    const out = {};
+    for (const side of ["R", "L"]) {
+      const p = side === "R" ? "右" : "左";
+      const rest = frames[side];
+      if (!rest || !rest.fingers) continue;
+      const wrist = new THREE.Vector3().setFromMatrixPosition(sides[side].hand.matrixWorld);
+      out[side] = {};
+      for (const key of Object.keys(rest.fingers)) {
+        const tipBone = find(p + TIP_NAMES[key]);
+        if (!tipBone) continue;
+        const tip = new THREE.Vector3().setFromMatrixPosition(tipBone.matrixWorld);
+        out[side][key] = +tip.distanceTo(wrist).toFixed(3);
+      }
+    }
+    return out;
+  }
+
+  // 比心：食指和拇指指尖收到同一个点。返回实际间距（0 附近 = 真的捏上了）
+  function runPinch(ratio) {
+    // 先把手抬起来、掌心转到观众方向，手指才有意义可比
+    const parts = sides.R;
+    const solvedArm = resolveGesture("wave", { weight: 1 });
+    if (solvedArm.R) {
+      const arm = find("右腕D");
+      const elbow = find("右ひじD");
+      arm.rotation.set(solvedArm.R.upper.x, solvedArm.R.upper.y, solvedArm.R.upper.z);
+      elbow.rotation.set(solvedArm.R.elbow.x, solvedArm.R.elbow.y, solvedArm.R.elbow.z);
+    }
+    mesh.updateMatrixWorld(true);
+    const local = solveWrist(frames.R, { palm: { x: 0, y: 0, z: 1 } }, parentModelQof(parts.hand));
+    parts.hand.quaternion.copy(local || new THREE.Quaternion());
+    mesh.updateMatrixWorld(true);
+
+    let res;
+    try {
+      res = applyPinch(frames.R.fingers, 1, ratio);
+    } catch (e) {
+      return JSON.stringify({ error: String(e && e.stack || e) });
+    }
+    if (!res) return JSON.stringify({ error: "applyPinch returned null" });
+    mesh.updateMatrixWorld(true);
+    const t = pinchTarget(frames.R.fingers, Number(ratio) || 0.62);
+    const at = new THREE.Vector3().setFromMatrixPosition(sides.R.hand.matrixWorld).add(new THREE.Vector3(-0.15, 0.45, 0));
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.05, 2.6));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+    return JSON.stringify({
+      gap: +res.gap.toFixed(4),
+      ratio: res.ratio,
+      indexError: +res.solved.index.error.toFixed(4),
+      thumbError: +res.solved.thumb.error.toFixed(4),
+      target: t.toArray().map((n) => +n.toFixed(3)),
+    });
+  }
+
+  // 静止时食指指尖到拇指指尖的世界距离——"捏上"的判定基准
+  const REST_TIP_GAP = (() => {
+    const a = find("右人指先");
+    const b = find("右親指先");
+    if (!a || !b) return null;
+    return new THREE.Vector3()
+      .setFromMatrixPosition(a.matrixWorld)
+      .distanceTo(new THREE.Vector3().setFromMatrixPosition(b.matrixWorld));
+  })();
+
+  // 双手比心：完整走生产链路（两臂 IK → 腕部 → 手型 → 跨手相遇点），
+  // 量"左手食指指尖 ↔ 右手食指指尖"和两个拇指的间距。
+  // 掌心朝向的四种候选：当前(相向) / 反过来(相背) / 都朝观众 / 都朝自己
+  const HEART_PALMS = {
+    toward: { R: { x: 1, y: 0, z: 0 }, L: { x: -1, y: 0, z: 0 } },
+    away: { R: { x: -1, y: 0, z: 0 }, L: { x: 1, y: 0, z: 0 } },
+    viewer: { R: { x: 0, y: 0, z: 1 }, L: { x: 0, y: 0, z: 1 } },
+    self: { R: { x: 0, y: 0, z: -1 }, L: { x: 0, y: 0, z: -1 } },
+  };
+
+  function runHeart(variant) {
+    const name = "heart";
+    const palms = (variant && HEART_PALMS[variant]) || gesturePalm(name);
+    const motion = gestureMotion(name, 0.62) || {};
+    const weight = Math.min(1, Math.max(0, motion.weight || 0));
+    const solved = resolveGesture(name, motion);
+    for (const side of ["R", "L"]) {
+      const p = side === "R" ? "右" : "左";
+      const s = solved[side];
+      if (!s) continue;
+      find(p + "腕D").rotation.set(s.upper.x, s.upper.y, s.upper.z);
+      find(p + "ひじD").rotation.set(s.elbow.x, s.elbow.y, s.elbow.z);
+    }
+    mesh.updateMatrixWorld(true);
+    const stages = [
+      {
+        solved,
+        weight,
+        palm: palms,
+        shape: gestureShape(name),
+        meet: gestureMeet(name),
+      },
+    ];
+    applyWrist(mesh, frames, stages, { matricesReady: true });
+    applyFingers(mesh, frames, stages);
+    applyMeetStages(mesh, frames, stages);
+    mesh.updateMatrixWorld(true);
+    const at3 = (n) => new THREE.Vector3().setFromMatrixPosition(find(n).matrixWorld);
+    // 退到能看见"头 + 手 + 胸"的距离，才判断得出心形像不像
+    const at = at3("右手首").lerp(at3("左手首"), 0.5).add(new THREE.Vector3(0, 0.5, 0));
+    camera.position.copy(at).add(new THREE.Vector3(0, 0.15, 5.2));
+    camera.lookAt(at);
+    renderer.render(scene, camera);
+    return JSON.stringify({
+      variant: variant || "toward",
+      weight: +weight.toFixed(3),
+      indexGap: +at3("右人指先").distanceTo(at3("左人指先")).toFixed(4),
+      thumbGap: +at3("右親指先").distanceTo(at3("左親指先")).toFixed(4),
+    });
+  }
+
+  window.__wristQA = {
+    ok: true,
+    runHeart,
+    restTipGap: REST_TIP_GAP,
+    fingerTips,
+    palmDepth: {
+      R: measurePalmDepth(sides.R, frames.R),
+      L: measurePalmDepth(sides.L, frames.L),
+    },
+    fingerKeys: {
+      R: frames.R && frames.R.fingers ? Object.keys(frames.R.fingers) : null,
+      L: frames.L && frames.L.fingers ? Object.keys(frames.L.fingers) : null,
+    },
+    frames: {
+      R: { fwd: frames.R.fwd.toArray().map((n) => +n.toFixed(3)), palm: frames.R.palm.toArray().map((n) => +n.toFixed(3)) },
+      L: { fwd: frames.L.fwd.toArray().map((n) => +n.toFixed(3)), palm: frames.L.palm.toArray().map((n) => +n.toFixed(3)) },
+    },
+    handWorld: handWorld.toArray().map((n) => +n.toFixed(3)),
+    apply: (kind, side) => {
+      activeSide = side || "R";
+      const map = {
+        rest: null,
+        plusZ: { x: 0, y: 0, z: 1 },
+        minusZ: { x: 0, y: 0, z: -1 },
+        plusX: { x: 1, y: 0, z: 0 },
+      };
+      if (kind.startsWith("heart")) return runHeart(kind.split(":")[1]);
+      if (kind.startsWith("pinch")) {
+        const raw = kind.split("@")[1];
+        return runPinch(raw == null ? null : Number(raw));
+      }
+      if (kind.startsWith("shape:")) return poseShape(kind.slice(6)) + "";
+      if (kind.startsWith("action:")) {
+        const [name, p] = kind.slice(7).split("@");
+        return "" + poseAction(name, Number(p) || 0.5).toFixed(3);
+      }
+      if (kind === "touchFaceNoWrist") { poseGesture("touchFace", false); return kind; }
+      if (kind === "touchFaceWrist") { poseGesture("touchFace", true); return kind; }
+      if (kind === "waveWrist") {
+        const solved = resolveGesture("wave", { weight: 1 });
+        const arm = find("右腕D");
+        const elbow = find("右ひじD");
+        if (solved.R) {
+          arm.rotation.set(solved.R.upper.x, solved.R.upper.y, solved.R.upper.z);
+          elbow.rotation.set(solved.R.elbow.x, solved.R.elbow.y, solved.R.elbow.z);
+        }
+        mesh.updateMatrixWorld(true);
+        const local = solveWrist(frames.R, { palm: { x: 0, y: 0, z: 1 } }, parentModelQof(hand));
+        hand.quaternion.copy(local || new THREE.Quaternion());
+        mesh.updateMatrixWorld(true);
+        const at = new THREE.Vector3().setFromMatrixPosition(hand.matrixWorld);
+        camera.position.copy(at).add(new THREE.Vector3(0, 0.1, 2.6));
+        camera.lookAt(at);
+        renderer.render(scene, camera);
+        return kind;
+      }
+      showPalm(map[kind] || null);
+      return kind;
+    },
+  };
+  showPalm(null);
+  document.title = "wristqa-ready";
+} catch (error) {
+  window.__wristQA = { ok: false, error: String(error && (error.stack || error.message)) };
+  document.title = "wristqa-error";
+}
+</script>
+</body></html>

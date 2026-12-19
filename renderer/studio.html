@@ -16,18 +16,47 @@
 </head>
 <body>
   <aside>
-    <h1 id="title">预览</h1>
-    <p id="hint" class="hint">点左边看效果，再决定要不要用到桌宠上。</p>
-    <div id="list"></div>
-    <div class="bar">
-      <button id="apply" type="button">用到桌宠上</button>
-      <button id="importOutfit" type="button" hidden>导入官方 PMX…</button>
-    </div>
-    <p id="status" class="hint"></p>
+    <header>
+      <div class="heading"><h1 id="title">换装预览</h1><span id="count"></span></div>
+      <p id="hint">选择服装后可以搭配动作试穿。</p>
+      <div id="actionTools" hidden>
+        <select id="group" aria-label="动作分类"></select>
+        <button id="playlist" type="button" aria-pressed="false" title="依次预览当前分类，只在这里播放">
+          <svg viewBox="0 0 24 24"><path d="M3 6h16M3 12h9M3 18h6M15 12l6 4-6 4Z"/></svg>
+          连播
+        </button>
+      </div>
+    </header>
+    <div id="list" aria-label="预览列表"></div>
+    <footer>
+      <button id="apply" type="button" disabled>穿上这套</button>
+      <button id="importOutfit" type="button" hidden>导入本地 PMX…</button>
+    </footer>
   </aside>
   <main>
-    <div id="stage"></div>
-    <p id="label"></p>
+    <div class="top">
+      <label><span id="pairLabel">试播动作</span><select id="pair" disabled></select></label>
+      <button id="detail" type="button" aria-pressed="false" title="跟随双手放大，暂停后可拖动查看">
+        <svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6M10 7v6"/></svg>手部特写
+      </button>
+      <button id="front" type="button" title="回到正面，也可以双击模型">
+        <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>回正
+      </button>
+    </div>
+    <div id="stage" tabindex="0" aria-label="拖动或按左右方向键旋转，双击回正"></div>
+    <div id="caption"><strong id="label"></strong><span id="status" role="status">正在加载模型…</span></div>
+    <div class="player">
+      <button id="play" type="button" title="暂停" aria-label="暂停">
+        <svg viewBox="0 0 24 24" id="pauseIcon"><path d="M9 6v12M15 6v12"/></svg>
+        <svg viewBox="0 0 24 24" id="playIcon" hidden><path d="M7 4l12 8-12 8Z"/></svg>
+      </button>
+      <input id="seek" type="range" min="0" max="1000" value="0" aria-label="动作进度" />
+      <output id="time">0.0 / 2.6 s</output>
+      <select id="speed" aria-label="播放速度" title="播放速度">
+        <option value=".25">0.25×</option><option value=".5">0.5×</option>
+        <option value="1" selected>1×</option><option value="1.5">1.5×</option>
+      </select>
+    </div>
   </main>
   <script type="module" src="./studio.js"></script>
 </body>

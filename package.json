@@ -7,7 +7,27 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.mjs",
+    "preview:cling": "electron tools/affection-reel.cjs --cling",
     "preview:actions": "electron tools/capture_actions.js",
+    "preview:expanded": "electron tools/wardrobe-reel.cjs --actions",
+    "preview:hands": "electron tools/wardrobe-reel.cjs --hands",
+    "preview:hearts": "electron tools/wardrobe-reel.cjs --hearts",
+    "qa:fade": "electron tools/qa-fade.js",
+    "qa:wrist": "electron tools/qa-wrist.js",
+    "qa:idle": "electron tools/qa-idle.js",
+    "qa:sleep": "electron tools/qa-sleep.js",
+    "qa:rig": "electron tools/qa-rig.js",
+    "qa:wardrobe": "electron tools/qa-wardrobe.js",
+    "qa:companion": "electron tools/qa-companion.js",
+    "qa:play": "electron tools/qa-play.cjs",
+    "qa:games": "electron tools/qa-games.cjs",
+    "qa:affection": "electron tools/qa-affection.cjs",
+    "qa:cling": "electron tools/qa-cling.cjs",
+    "sounds": "node tools/make-sounds.mjs",
+    "voices": "node tools/make-voices.mjs",
+    "voice": "node tools/fetch-voice.mjs",
+    "verify": "node tools/verify.mjs",
+    "doctor": "node tools/doctor.mjs",
     "dist": "electron-builder --win nsis",
     "release": "node tools/release.mjs",
     "release:dry": "node tools/release.mjs --dry-run"
@@ -29,15 +49,25 @@
     "directories": {
       "output": "dist"
     },
+    "compression": "maximum",
     "files": [
       "main.js",
       "preload.js",
+      "agent-server.cjs",
+      "pet-scale.cjs",
       "window-motion.cjs",
       "button-watch.ps1",
       "renderer/**",
+      "assets/sfx/**",
+      "!assets/voice/**",
       "models/**",
-      "node_modules/three/examples/**",
-      "package.json"
+      "package.json",
+      "!node_modules/three/examples/**",
+      "!node_modules/three/src/**",
+      "!node_modules/three/build/*.cjs",
+      "!node_modules/three/build/three.webgpu*",
+      "!**/*.map",
+      "!**/*.md"
     ],
     "extraResources": [
       {

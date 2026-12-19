@@ -1,27 +1,62 @@
-// 动作预览（studio 窗口 / 批量截图）共用的姿态计算与骨骼应用。
-// 桌宠本体在 pet.js 里还有视线、平滑、情绪叠加等额外处理，所以不复用这一段；
-// 但通道名字和叠加规则完全一致，预览看到的就是桌宠会做的动作。
-import * as THREE from "three";
+// 桌宠、预览和截图共用同一套姿态与骨骼驱动。桌宠可以额外传入视线、表情和中断残影。
 import {
+  ACTIONS,
   BODY_REST,
   GESTURE_REST,
   bodyDuration,
   bodyHands,
   bodyMotion,
   gestureDuration,
+  gestureControlsArms,
   gestureMotion,
 } from "./actions.mjs";
-import { resolveGesture, resolveHands } from "./arm-ik.mjs";
 import {
+  applyFingers,
+  applyMeetStages,
+  applyPinchStages,
+  applyWrist,
+  blendArmStages,
+  gestureMeet,
+  gesturePalm,
+  gesturePinch,
+  gestureShape,
+  measureHandFrames,
+  meetOf,
+  palmOf,
+  pinchOf,
+  resolveGesture,
+  resolveHands,
+  shapeOf,
+} from "./arm-ik.mjs";
+import {
+  WALK_STEP_RATE,
   facingYawForDirection,
+  phaseEnvelope,
   pickByAliasPriority,
   sampleIdleMotion,
   sampleSpinMotion,
+  spinDuration,
   sampleStompMotion,
   sampleWalkMotion,
 } from "./motion.mjs";
+import { updateActionProps } from "./action-props.mjs";
 
 // 某个动作在 elapsed 秒时的所有通道
+export function sampleStompPose(p) {
+  const fist = phaseEnvelope(p, .23, .64);
+  if (fist === 0) return { ...sampleStompMotion(p), fist };
+  // 先屈小指再包住拇指，落脚后松开，不把拳头一直攥到收势。
+  const loose = 1 - phaseEnvelope(p, .32, .48);
+  return {
+    ...sampleStompMotion(p), fist,
+    indexR: -.53 * loose, middleR: -.32 * loose, ringR: -.2 * loose,
+    indexL: -.62 * loose, middleL: -.4 * loose, ringL: -.24 * loose,
+    thumbR: -.47 * loose, thumbL: -.54 * loose,
+    shoulderR: .056 * phaseEnvelope(p, .28, .32) - .037 * phaseEnvelope(p, .46, .51),
+    shoulderL: .025 * phaseEnvelope(p, .32, .56),
+  };
+}
+
 export function sampleActionPose(spec, elapsedSeconds, idleTime) {
   const idle = sampleIdleMotion(idleTime);
   const seconds = Math.max(0, Number(elapsedSeconds) || 0);
@@ -29,13 +64,14 @@ export function sampleActionPose(spec, elapsedSeconds, idleTime) {
   let stomp = sampleStompMotion(1);
   let gesture = GESTURE_REST;
   let gestureName = "";
+  let gestureProgress = 0;
   let body = BODY_REST;
   let walk = sampleWalkMotion(0, 0);
   let facing = 0;
   let finished = false;
 
   if (spec && spec.kind === "spin") {
-    const p = Math.min(1, seconds / 1.4);
+    const p = Math.min(1, seconds / spinDuration());
     spin = sampleSpinMotion(p);
     facing = spin.turns * Math.PI * 2;
     finished = p >= 1;
@@ -43,11 +79,12 @@ export function sampleActionPose(spec, elapsedSeconds, idleTime) {
     const duration = gestureDuration(spec.gesture) / 1000;
     const p = duration > 0 ? Math.min(1, seconds / duration) : 1;
     gesture = gestureMotion(spec.gesture, p) || GESTURE_REST;
+    gestureProgress = p;
     gestureName = gesture.weight > 0.001 ? spec.gesture : "";
     finished = p >= 1;
   } else if (spec && spec.kind === "stomp") {
     const p = Math.min(1, seconds);
-    stomp = sampleStompMotion(p);
+    stomp = sampleStompPose(p);
     finished = p >= 1;
   } else if (spec && spec.kind === "body") {
     const duration = bodyDuration(spec.action) / 1000;
@@ -59,11 +96,31 @@ export function sampleActionPose(spec, elapsedSeconds, idleTime) {
     facing = facingYawForDirection(-1, 1);
   }
 
-  return { spec, idle, spin, stomp, gesture, gestureName, body, walk, facing, finished };
+  return { spec, idle, spin, stomp, gesture, gestureName, gestureProgress, body, walk, facing, finished };
 }
 
-function boneAny(mesh, ...names) {
-  return pickByAliasPriority(mesh.skeleton.bones, names);
+// 1883 的普通「センター」是空辅助骨，真正带动全身的是「センター++」。
+const rigCache = new WeakMap();
+function rigOf(mesh) {
+  if (rigCache.has(mesh)) return rigCache.get(mesh);
+  const get = (...names) => pickByAliasPriority(mesh.skeleton.bones, names);
+  const side = (prefix, en) => ({
+    arm: get(prefix + "腕D"),
+    elbow: get(prefix + "ひじD"),
+    shoulder: get(prefix + "肩D"),
+    leg: get(prefix + "足D", prefix + "足", prefix + "腿", en + "Leg"),
+    knee: get(prefix + "ひざD", prefix + "ひざ", prefix + "膝", en + "Knee"),
+    ankle: get(prefix + "足首D", prefix + "足首", prefix + "脚踝", en + "Ankle"),
+  });
+  const rig = {
+    head: get("頭", "头", "Head"), neck: get("首"),
+    upper: get("上半身"), lower: get("下半身"),
+    center: get("センター++", "センター+", "センター", "センター2", "Center"),
+    R: side("右", "Right"), L: side("左", "Left"),
+    frames: measureHandFrames(mesh),
+  };
+  rigCache.set(mesh, rig);
+  return rig;
 }
 
 // 腿骨位移必须基于静息位置，否则每帧累加会让腿越走越远
@@ -74,149 +131,186 @@ function setOffset(bone, x, y) {
   bone.position.set(rest.x + (x || 0), rest.y + (y || 0), rest.z);
 }
 
-export function applyMotionPose(mesh, pose) {
-  const { idle, spin, stomp, gesture, gestureName, body, walk } = pose;
-  const head = boneAny(mesh, "頭", "头", "Head");
-  const neck = boneAny(mesh, "首");
-  const upper = boneAny(mesh, "上半身");
-  const lower = boneAny(mesh, "下半身");
-  const center = boneAny(mesh, "センター", "センター2");
-  const armR = boneAny(mesh, "右腕D");
-  const armL = boneAny(mesh, "左腕D");
-  const elbowR = boneAny(mesh, "右ひじD");
-  const elbowL = boneAny(mesh, "左ひじD");
-  const shoulderR = boneAny(mesh, "右肩D");
-  const shoulderL = boneAny(mesh, "左肩D");
-  const legR = boneAny(mesh, "右足D", "右足", "右腿", "RightLeg");
-  const legL = boneAny(mesh, "左足D", "左足", "左腿", "LeftLeg");
-  const kneeR = boneAny(mesh, "右ひざD", "右ひざ", "右膝", "RightKnee");
-  const kneeL = boneAny(mesh, "左ひざD", "左ひざ", "左膝", "LeftKnee");
-  const ankleR = boneAny(mesh, "右足首D", "右足首", "右脚踝", "RightAnkle");
-  const ankleL = boneAny(mesh, "左足首D", "左足首", "左脚踝", "LeftAnkle");
+// 手指的附加角度与手势一起保存、淡出，不用另起一个计时器。
+function fingerMotion(motion) {
+  let offset;
+  for (const side of ["R", "L"]) {
+    for (const finger of ["thumb", "index", "middle", "ring", "pinky"]) {
+      const value = motion[finger + side];
+      if (!value) continue;
+      offset ??= {};
+      offset[side] ??= {};
+      offset[side][finger] = value;
+    }
+  }
+  return offset;
+}
 
+// 动作可以动态指定指尖朝向。打断后使用当时的采样值，避免手腕突然回正。
+function samplePalm(palm, motion) {
+  for (const key of ["R", "L", "fingerR", "fingerL"]) {
+    if (typeof palm?.[key] === "function") palm[key] = palm[key](motion);
+  }
+  return palm;
+}
+
+// 淡出时还要保留打断那一刻的抬手幅度。否则手刚抬一半就会先跳到最高处。
+function addGesture(stages, name, motion, fade = 1) {
+  const weight = fade * motion.weight;
+  if (!name || !(weight > 0.001)) return;
+  stages.push({
+    solved: resolveGesture(name, motion), weight,
+    palm: samplePalm(gesturePalm(name), motion), shape: gestureShape(name),
+    fingerMotion: fingerMotion(motion),
+    pinch: gesturePinch(name), meet: gestureMeet(name),
+  });
+}
+
+function addBodyHands(stages, spec, motion, fade = 1) {
+  const weight = fade * Math.min(1, motion.handW || 0);
+  if (!(weight > 0.001)) return;
+  const offsets = fingerMotion(motion);
+  // 上臂由舞步或躯干带动时，仍可逐指收放，不把手锁定到固定位置。
+  if (!spec) {
+    if (offsets) stages.push({ weight, fingerMotion: offsets });
+    return;
+  }
+  const dx = motion.handDX || 0;
+  const solved = resolveHands(spec, {
+    targetXOffset: dx, targetXOffsetL: motion.handDXL ?? -dx,
+    targetYOffset: motion.handDY || 0, targetYOffsetL: motion.handDYL ?? motion.handDY ?? 0,
+    targetZOffset: motion.handDZ || 0, targetZOffsetL: motion.handDZL ?? motion.handDZ ?? 0,
+  });
+  const palm = samplePalm(palmOf(spec), motion);
+  stages.push({
+    solved, weight, palm, shape: shapeOf(spec), fingerMotion: offsets,
+    pinch: pinchOf(spec), meet: meetOf(spec),
+  });
+}
+
+export function armStagesForPose(pose) {
+  const stages = [];
+  const walkWeight = pose.walkWeight ?? (pose.spec?.kind === "walk" ? 1 : 0);
+  if (walkWeight > 0.001) stages.push({
+    weight: walkWeight, shape: { R: "relaxed", L: "relaxed" }, fingerMotion: fingerMotion(pose.walk),
+  });
+  if (pose.stomp.fist > 0.001) stages.push({
+    weight: pose.stomp.fist, shape: shapeOf(bodyHands("stomp")), fingerMotion: fingerMotion(pose.stomp),
+  });
+  if (pose.spin?.unfold > .001) stages.push({ weight: pose.spin.unfold, shape: { R: "open", L: "open" } });
+  const hands = pose.spec?.hands || bodyHands(pose.bodyName ?? pose.spec?.action);
+  addBodyHands(stages, hands, pose.activeBody || pose.body);
+  addGesture(stages, pose.gestureName, pose.activeGesture || pose.gesture);
+  if (pose.fade) {
+    const b = pose.fade.get("body");
+    const g = pose.fade.get("gesture");
+    if (b?.spec) addBodyHands(stages, bodyHands(b.spec.name), b.motion, b.weight);
+    if (g?.spec) addGesture(stages, g.spec.name, g.motion, g.weight);
+  }
+  return stages;
+}
+
+export function applyMotionPose(mesh, pose) {
+  const { idle, spin, stomp, gesture, body, walk, expression = {}, look = {} } = pose;
+  // 先测静息手型，再动任何一根骨头。缓存的衣服再次穿上时沿用第一次的基准。
+  const rig = rigOf(mesh);
+  const { head, neck, upper, lower, center, frames } = rig;
   mesh.rotation.y = pose.facing;
 
   if (upper) {
     upper.rotation.z = idle.bodyZ + spin.bodyX + gesture.bodyZ + walk.bodyZ + stomp.bodyZ + (body.bodyZ || 0);
-    upper.rotation.x = idle.breath + idle.bodyX + spin.bodyZ + walk.bodyX + stomp.bodyX + (gesture.bodyX || 0) + (body.bodyX || 0) + stomp.impact * 0.025 + (body.impact || 0) * 0.025;
-    upper.rotation.y = (walk.upperY || 0) + (stomp.upperY || 0) + (body.upperY || 0);
+    upper.rotation.x = idle.breath + idle.bodyX + (expression.upperX || 0) + spin.bodyZ + walk.bodyX + stomp.bodyX
+      + (gesture.bodyX || 0) + (body.bodyX || 0) + (stomp.impact + (body.impact || 0)) * 0.025;
+    upper.rotation.y = walk.upperY + stomp.upperY + (spin.upperY || 0) + (gesture.upperY || 0) + (body.upperY || 0);
   }
-  if (lower) lower.rotation.y = (walk.lowerY || 0) + (stomp.lowerY || 0) + (body.lowerY || 0);
+  if (lower) lower.rotation.y = walk.lowerY + stomp.lowerY + (body.lowerY || 0);
   if (head) {
-    head.rotation.x = idle.headX + gesture.headX + stomp.headX + (walk.headX || 0) + (body.headX || 0);
-    head.rotation.y = idle.headY + (gesture.headY || 0) + (walk.headY || 0) + (body.headY || 0);
-    head.rotation.z = idle.headZ + spin.bodyX * 0.45 + gesture.headZ + stomp.headZ + (body.headZ || 0);
+    head.rotation.x = idle.headX + (look.x || 0) + (expression.headX || 0) + gesture.headX + stomp.headX + walk.headX + (body.headX || 0) + (spin.headX || 0);
+    head.rotation.y = idle.headY + (look.y || 0) + (expression.headY || 0) + (spin.headY || 0) + (gesture.headY || 0) + walk.headY + (body.headY || 0);
+    head.rotation.z = idle.headZ + (expression.headZ || 0) + spin.bodyX * 0.45 + gesture.headZ + stomp.headZ + (body.headZ || 0);
   }
-  if (neck) neck.rotation.x = idle.breath * 0.6 + gesture.headX * 0.3;
-
+  if (neck) neck.rotation.x = idle.breath * 0.6 + (look.x || 0) * 0.35 + gesture.headX * 0.3;
   if (center) {
-    center.position.x = walk.centerX + stomp.centerX + (body.centerX || 0);
-    center.position.y = idle.centerY + spin.centerY + walk.centerY + stomp.centerY + (body.centerY || 0);
+    const bounce = (expression.bounce || 0) * Math.max(0, Math.sin((pose.time || 0) * 5.6)) ** 2 * 0.1;
+    const grounded = Math.min(1, Math.max(spin.ground || 0, body.ground || 0));
+    setOffset(center, walk.centerX + stomp.centerX + (body.centerX || 0),
+      (idle.centerY + bounce) * (1 - grounded) + spin.centerY + walk.centerY +
+      stomp.centerY + (body.centerY || 0) + (body.floorAdjust || 0));
   }
 
-  // 手臂：基础姿态（下垂 + 转圈/跳跃张臂 + 身体动作摆动）再叠加 IK 手势
-  const armOpen = Math.max(spin.armOpen || 0, body.armOpen || 0);
-  const armDrop = 0.62 * (1 - armOpen);
-  const raiseR = armOpen * 0.82;
-  const raiseL = armOpen * 0.82;
-  const baseArmR = {
-    x: idle.armR + walk.armR + stomp.armR + (body.armR || 0),
-    y: 0,
-    z: -raiseR * 1.15 + armDrop + (body.armZR || 0),
-  };
-  const baseArmL = {
-    x: idle.armL + walk.armL + stomp.armL + (body.armL || 0),
-    y: 0,
-    z: raiseL * 1.15 - armDrop + (body.armZL || 0),
-  };
-  const baseElbowR = { x: -armOpen * 0.25 - (walk.elbowR || 0) - (body.elbowR || 0), y: 0, z: 0 };
-  const baseElbowL = { x: -armOpen * 0.25 - (walk.elbowL || 0) - (body.elbowL || 0), y: 0, z: 0 };
-
-  const weight = gestureName ? gesture.weight : 0;
-  const solved = gestureName ? resolveGesture(gestureName, gesture) : { R: null, L: null };
-
-  // 身体动作 / 候选动作 的手位 IK，和手势走同一条混合链
-  const bodyHandSpec =
-    pose.spec && pose.spec.hands
-      ? pose.spec.hands
-      : pose.spec && pose.spec.kind === "body"
-        ? bodyHands(pose.spec.action)
-        : null;
-  const bodyHandW = bodyHandSpec ? Math.max(0, Math.min(1, body.handW || 0)) : 0;
-  // 对称偏移：R 用 handDX，L 默认取反，这样"两只手一起抬/一起摊"才对称
-  const handDX = body.handDX || 0;
-  const handDXL = body.handDXL != null ? body.handDXL : -handDX;
-  const bodySolved =
-    bodyHandSpec && bodyHandW > 0.001
-      ? resolveHands(bodyHandSpec, {
-          targetXOffset: handDX,
-          targetXOffsetL: handDXL,
-          targetYOffset: body.handDY || 0,
-          targetYOffsetL: body.handDY || 0,
-          targetZOffset: body.handDZ || 0,
-          targetZOffsetL: body.handDZ || 0,
-        })
-      : { R: null, L: null };
-
-  const blendInto = (base, target, w) => {
-    if (!target || w <= 0) return base;
-    return {
-      x: base.x * (1 - w) + target.x * w,
-      y: base.y * (1 - w) + target.y * w,
-      z: base.z * (1 - w) + target.z * w,
+  const stages = armStagesForPose(pose);
+  const open = Math.max(spin.armOpen || 0, body.armOpen || 0);
+  // 预览直接采样表情。桌宠已在平滑前排除手势的表情抬臂，不能再硬切上一帧的余量。
+  const ownArms = gestureControlsArms(pose.spec?.gesture);
+  // 留足蓬裙和袖口的间隙，手指自然落在裙侧。
+  const locomotion = pose.walkWeight ?? (pose.spec?.kind === "walk" ? 1 : 0);
+  const relaxed = (1 - open) * (1 - .56 * locomotion);
+  const drop = (0.405 + .112 * relaxed) * (1 - open);
+  const applySide = (s, sign) => {
+    const { arm, elbow, shoulder, leg, knee, ankle } = rig[s];
+    const lift = ownArms ? 0 : expression["arm" + s] || 0;
+    const raise = Math.max(lift * (.24 + .29 * lift), open * 0.65);
+    const swing = (pose.talking ? 0.2 : 1) * (1 - Math.min(1, raise * 1.5));
+    const baseArm = {
+      x: idle["arm" + s] * swing + idle.breath * 0.6 - walk["arm" + s] + stomp["arm" + s] + (body["arm" + s] || 0),
+      y: (body["armY" + s] || 0) - (spin.armLag || 0) + sign * .14 * (spin.armOpen || 0),
+      z: sign * (drop - raise * 1.15) + (body["armZ" + s] || 0) - (spin.armLead || 0),
     };
+    const baseElbow = {
+      x: -(.30 + .23 * lift) * relaxed - (ownArms ? 0 : expression.elbow || 0) - open * 0.25 - walk["elbow" + s] - (body["elbow" + s] || 0),
+      y: 0, z: -sign * (.204 * relaxed + (spin.gather || 0)),
+    };
+    if (arm) {
+      const a = blendArmStages(baseArm, stages, s, "upper");
+      arm.rotation.set(a.x, a.y, a.z);
+    }
+    if (elbow) {
+      const e = blendArmStages(baseElbow, stages, s, "elbow");
+      elbow.rotation.set(e.x, e.y, e.z);
+    }
+    if (shoulder) {
+      const key = "shoulder" + s;
+      const sway = (idle[key] || 0) * (1 - locomotion) + (walk[key] || 0);
+      shoulder.rotation.z = -sign * (open * .1 + (gesture[key] || 0) + (body[key] || 0) +
+        (stomp[key] || 0) + sway * (1 - gesture.weight) * (1 - (body.handW || 0)) * (1 - open));
+    }
+
+    // PMX 转成 Three 后面向 +Z，大腿向 -Y。向前屈髋是绕 X 负转，屈膝相反。
+    const sum = key => (walk[key] || 0) + (stomp[key] || 0) + (spin[key] || 0) + (body[key] || 0);
+    if (leg) {
+      leg.rotation.x = -sum("leg" + s);
+      leg.rotation.z = sum("leg" + s + "Z");
+      setOffset(leg, sum("leg" + s + "X"), sum("leg" + s + "Y"));
+    }
+    if (knee) knee.rotation.x = -sum("knee" + s);
+    // 步态里已抵消髋与膝的转角，其他动作给的是局部脚踝屈伸。
+    const foot = "foot" + s;
+    if (ankle) {
+      ankle.rotation.x = walk["ankle" + s] - stomp[foot] - (spin[foot] || 0) - (body[foot] || 0);
+      ankle.rotation.z = sum(foot + "Z");
+    }
   };
-  const blend = (base, bodyTarget, gestureTarget) => {
-    const withBody = blendInto(base, bodyTarget, bodyHandW);
-    return blendInto(withBody, gestureTarget, weight);
-  };
-
-  if (armR) {
-    const r = blend(baseArmR, bodySolved.R ? bodySolved.R.upper : null, solved.R ? solved.R.upper : null);
-    armR.rotation.set(r.x, r.y, r.z);
-  }
-  if (armL) {
-    const r = blend(baseArmL, bodySolved.L ? bodySolved.L.upper : null, solved.L ? solved.L.upper : null);
-    armL.rotation.set(r.x, r.y, r.z);
-  }
-  if (elbowR) {
-    const r = blend(baseElbowR, bodySolved.R ? bodySolved.R.elbow : null, solved.R ? solved.R.elbow : null);
-    elbowR.rotation.set(r.x, r.y, r.z);
-  }
-  if (elbowL) {
-    const r = blend(baseElbowL, bodySolved.L ? bodySolved.L.elbow : null, solved.L ? solved.L.elbow : null);
-    elbowL.rotation.set(r.x, r.y, r.z);
-  }
-  if (shoulderR) {
-    shoulderR.rotation.z = -armOpen * 0.1 - (gesture.shoulderR || 0) - (body.shoulderR || 0);
-  }
-  if (shoulderL) {
-    shoulderL.rotation.z = armOpen * 0.1 + (gesture.shoulderL || 0) + (body.shoulderL || 0);
-  }
-
-  if (legR) {
-    legR.rotation.x = walk.legR + stomp.legR + (spin.legR || 0) + (body.legR || 0);
-    legR.rotation.z = walk.legRZ + stomp.legRZ + (spin.legRZ || 0) + (body.legRZ || 0);
-    setOffset(legR, (walk.legRX || 0) + (stomp.legRX || 0), (walk.legRY || 0) + (stomp.legRY || 0));
-  }
-  if (legL) {
-    legL.rotation.x = walk.legL + stomp.legL + (spin.legL || 0) + (body.legL || 0);
-    legL.rotation.z = walk.legLZ + stomp.legLZ + (body.legLZ || 0);
-    setOffset(legL, (walk.legLX || 0) + (stomp.legLX || 0), (walk.legLY || 0) + (stomp.legLY || 0));
-  }
-  if (kneeR) kneeR.rotation.x = walk.kneeR + stomp.kneeR + (spin.kneeR || 0) + (body.kneeR || 0);
-  if (kneeL) kneeL.rotation.x = walk.kneeL + stomp.kneeL + (spin.kneeL || 0) + (body.kneeL || 0);
-  if (ankleR) ankleR.rotation.x = (walk.footR || 0) + (stomp.footR || 0) + (spin.footR || 0) + (body.footR || 0);
-  if (ankleL) ankleL.rotation.x = (walk.footL || 0) + (stomp.footL || 0) + (spin.footL || 0) + (body.footL || 0);
-
+  applySide("R", 1);
+  applySide("L", -1);
   mesh.updateMatrixWorld(true);
+  if (frames) {
+    applyWrist(mesh, frames, stages, { matricesReady: true });
+    applyFingers(mesh, frames, stages, { resting: true, idle });
+    applyPinchStages(mesh, frames, stages);
+    applyMeetStages(mesh, frames, stages);
+  }
   mesh.skeleton.update();
+  updateActionProps(mesh, pose);
 }
 
 // 静帧预览用的采样相位：选每个动作最有辨识度的一瞬间
 export const PREVIEW_PHASES = {
   idle: 0,
   wave: 0.5,
+  peace: 0.5,
+  cheer: 0.40,
+  lookAround: 0.28,
+  heart: 0.52,
   dance: 0.42,
   bow: 0.45,
   nod: 0.32,
@@ -226,16 +320,17 @@ export const PREVIEW_PHASES = {
   touch: 0.5,
   stomp: 0.3,
   walk: 0.25,
+  ...Object.fromEntries(ACTIONS.filter(a => a.phase != null).map(a => [a.id, a.phase])),
 };
 
 // 把预览相位换算成 sampleActionPose 需要的秒数
 export function previewElapsed(spec, phase) {
   const p = Math.max(0, Math.min(1, Number(phase) || 0));
   if (!spec) return 0;
-  if (spec.kind === "spin") return p * 1.4;
+  if (spec.kind === "spin") return p * spinDuration();
   if (spec.kind === "stomp") return p;
   if (spec.kind === "gesture") return (p * gestureDuration(spec.gesture)) / 1000;
   if (spec.kind === "body") return (p * bodyDuration(spec.action)) / 1000;
-  if (spec.kind === "walk") return 1 / 7.2;
+  if (spec.kind === "walk") return p * 2 / WALK_STEP_RATE;
   return 0;
 }

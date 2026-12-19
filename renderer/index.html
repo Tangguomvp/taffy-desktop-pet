@@ -25,12 +25,22 @@
     </div>
   </div>
   <div id="bubble" hidden></div>
+  <div id="wish" hidden role="group" aria-label="小菲的心愿">
+    <div><span aria-live="polite" id="wishLine"></span></div>
+    <div class="wishChoices">
+      <button id="fulfill"><svg aria-hidden="true"><use href="./play-art.svg#paw"/></svg><img src="./play-fish.svg" alt=""><span></span></button>
+      <button id="later">等会儿</button>
+    </div>
+    <div id="wishTime"></div>
+  </div>
   <div id="chatbar" hidden>
     <input id="chatInput" type="text" placeholder="和塔菲说点什么喵…" maxlength="300" autocomplete="off" />
     <button id="chatSend">发送</button>
     <button id="chatClose" title="关闭输入框">×</button>
   </div>
   <div id="menu" hidden>
+    <button data-act="play">陪小菲玩</button>
+    <button data-act="feed">喂小鱼干</button>
     <button data-act="chat">跟小菲说话</button>
     <button data-act="smaller">变小一点</button>
     <button data-act="bigger">变大一点</button>

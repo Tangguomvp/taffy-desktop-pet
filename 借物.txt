@@ -11,3 +11,12 @@
 网盘：https://pan.baidu.com/s/10X-YaQ_G0Yh8azP--YSKgA  提取码 1883
 
 如自行导入 2.0 / 兔女郎等官方模型，同样请保留以上借物信息。
+
+【语音】永雏塔菲本人
+从公开数据集 KYOU-0/Ace-Taffy-voice 中按时间戳切出的原声片段（共 6 句）。
+数据集页面标注 MIT，但录音内容是她/角色方的演出，按"个人自用"处理：
+  · package.json 的 build.files 已排除 assets/voice/**，安装包不含这些音频
+  · 请勿把这些音频单独上传或随作品分发
+  · 不用的话删掉 assets/voice/ 即可，会自动退回合成音效
+
+【音效】本项目自制（tools/make-sounds.mjs 合成，无第三方素材）。

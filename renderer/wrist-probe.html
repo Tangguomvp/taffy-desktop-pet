@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8" />
+<script type="importmap">
+{ "imports": { "three": "../node_modules/three/build/three.module.js", "three/addons/": "./vendor/jsm/" } }
+</script>
+</head><body>
+<script type="module">
+import * as THREE from "three";
+import { MMDLoader } from "three/addons/loaders/MMDLoader.js";
+
+const url = new URL("../models/taffy1883/taffy.pmx", import.meta.url).href;
+const PATTERN = /腕|ひじ|手首|指|肩|先|arm|elbow|wrist|hand|finger/i;
+
+try {
+  const mesh = await new Promise((res, rej) => new MMDLoader().load(url, res, undefined, rej));
+  mesh.updateMatrixWorld(true);
+  const bones = mesh.skeleton.bones;
+  const byName = new Map(bones.map((b, i) => [b.name, { bone: b, index: i }]));
+
+  const round = (n) => +Number(n).toFixed(4);
+  const vec = (v) => v.toArray().map(round);
+
+  const q = new THREE.Quaternion();
+  const worldQuat = (bone) => {
+    bone.matrixWorld.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+    return { x: round(q.x), y: round(q.y), z: round(q.z), w: round(q.w) };
+  };
+  const worldPos = (bone) => vec(bone.matrixWorld.elements ? new THREE.Vector3().setFromMatrixPosition(bone.matrixWorld) : new THREE.Vector3());
+  const axes = (bone) => {
+    bone.matrixWorld.decompose(new THREE.Vector3(), q, new THREE.Vector3());
+    return {
+      X: vec(new THREE.Vector3(1, 0, 0).applyQuaternion(q)),
+      Y: vec(new THREE.Vector3(0, 1, 0).applyQuaternion(q)),
+      Z: vec(new THREE.Vector3(0, 0, 1).applyQuaternion(q)),
+    };
+  };
+
+  const interesting = bones
+    .map((b, i) => ({ b, i }))
+    .filter(({ b }) => PATTERN.test(b.name))
+    .map(({ b, i }) => ({
+      index: i,
+      name: b.name,
+      parent: b.parent && b.parent.isBone ? b.parent.name : null,
+      children: b.children.filter((c) => c.isBone).map((c) => c.name),
+      localQuat: { x: round(b.quaternion.x), y: round(b.quaternion.y), z: round(b.quaternion.z), w: round(b.quaternion.w) },
+      localPos: vec(b.position),
+      worldPos: worldPos(b),
+      worldQuat: worldQuat(b),
+      worldAxes: axes(b),
+    }));
+
+  // 手首 → 指尖：找出手有多长、朝哪
+  const hands = ["右手首D", "左手首D", "右手首", "左手首"]
+    .filter((n) => byName.has(n))
+    .map((n) => {
+      const hand = byName.get(n).bone;
+      const reach = [];
+      const walk = (bone, depth) => {
+        for (const c of bone.children) {
+          if (!c.isBone) continue;
+          reach.push({
+            name: c.name,
+            depth,
+            offset: vec(new THREE.Vector3().setFromMatrixPosition(c.matrixWorld).sub(new THREE.Vector3().setFromMatrixPosition(hand.matrixWorld))),
+          });
+          if (depth < 3) walk(c, depth + 1);
+        }
+      };
+      walk(hand, 1);
+      return { hand: n, reach };
+    });
+
+  window.__wrist = {
+    ok: true,
+    boneCount: bones.length,
+    interesting,
+    hands,
+    // 便于复核：静止时关键骨臂链的几何
+    armChain: ["右腕D", "右ひじD", "右手首D", "左腕D", "左ひじD", "左手首D"]
+      .filter((n) => byName.has(n))
+      .map((n) => ({
+        name: n,
+        worldPos: worldPos(byName.get(n).bone),
+        parent: byName.get(n).bone.parent && byName.get(n).bone.parent.isBone ? byName.get(n).bone.parent.name : null,
+      })),
+  };
+  document.title = "wrist-ready";
+} catch (error) {
+  window.__wrist = { ok: false, error: String(error && (error.stack || error.message)) };
+  document.title = "wrist-error";
+}
+</script>
+</body></html>

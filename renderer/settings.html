@@ -8,6 +8,7 @@
 </head>
 <body>
   <header>
+    <a href="#playOptions" id="playJump">玩法设置 ↓</a>
     <h1>设置</h1>
     <p>改完会立刻生效喵</p>
   </header>
@@ -27,6 +28,107 @@
       <span>大小</span>
       <div id="sizes" class="sizes"></div>
     </div>
+    <div class="row slider-row">
+      <span>缩放</span>
+      <input id="scale" type="range" min="0.5" max="1.7" step="0.01" />
+      <b id="scaleValue">100%</b>
+    </div>
+    <div class="row slider-row">
+      <span>不透明度</span>
+      <input id="opacity" type="range" min="0.25" max="1" step="0.01" />
+      <b id="opacityValue">100%</b>
+    </div>
+    <label class="row">
+      <span>视线跟随鼠标</span>
+      <input id="gaze" type="checkbox" />
+    </label>
+    <label class="row">
+      <span>开机自启</span>
+      <input id="autoStart" type="checkbox" />
+    </label>
+    <p class="hint">在桌宠上 Ctrl+滚轮 调大小、Shift+滚轮 调不透明度；Ctrl+Alt+P 显示/隐藏、Ctrl+Alt+S 打开这个窗口。</p>
+  </section>
+
+  <section id="playOptions" tabindex="-1" aria-labelledby="playTitle">
+    <div class="row">
+      <h2 id="playTitle">玩法设置</h2>
+      <button type="button" id="play">进入游乐屋 ›</button>
+    </div>
+    <label class="row">
+      <span>启用小游戏 <small id="gameCount"></small></span>
+      <input id="gamesEnabled" type="checkbox" role="switch" />
+    </label>
+    <fieldset id="gamePreferences">
+      <legend>在游乐屋显示</legend>
+      <div id="gameToggles"></div>
+      <div class="row" id="difficultyRow">
+        <span>游戏难度</span>
+        <div id="levels" role="group" aria-label="游戏难度"></div>
+      </div>
+      <p class="hint" id="difficultyHint"></p>
+    </fieldset>
+    <p id="gameHint" class="hint" role="status"></p>
+    <div class="visitPrefs">
+      <label class="row">
+        <span>主动撒娇</span>
+        <select id="visitMode" aria-describedby="visitHint">
+          <option value="come">跑过来找我</option>
+          <option value="stay">在原地撒娇</option>
+          <option value="off">关闭</option>
+        </select>
+      </label>
+      <div id="visitOptions">
+        <label class="row" id="paceRow"><span>撒娇频率</span><select id="visitPace"></select></label>
+        <label class="row"><span>主动求抱抱</span><select id="hugPace"></select></label>
+        <label class="row">
+          <span>亲密度越高越黏人</span>
+          <input id="bondCling" type="checkbox" role="switch" />
+        </label>
+        <p class="hint" id="visitHint">小菲张开双手时，点她一下就能抱住她。<br>没空回应也没关系，她会自己回去。</p>
+        <div class="actions" id="visitTry">
+          <button type="button" id="tryHug">试试求抱抱</button>
+          <button type="button" id="tryPat">试试求摸头</button>
+          <button type="button" id="tryFish">试试讨鱼干</button>
+        </div>
+      </div>
+    </div>
+    <div class="visitPrefs">
+      <label class="row"><span>抱完送飞吻</span><select id="kissPace"></select></label>
+      <div class="row">
+        <label for="eyeRub">困了揉揉眼睛</label>
+        <button type="button" id="tryRubEyes" aria-label="试试揉眼睛">试试看</button>
+        <input id="eyeRub" type="checkbox" role="switch" />
+      </div>
+      <p class="hint">手动抱抱也能收到飞吻。两项都可独立设置。</p>
+    </div>
+  </section>
+
+  <section>
+    <h2>声音</h2>
+    <label class="row">
+      <span>静音</span>
+      <input id="soundMuted" type="checkbox" />
+    </label>
+    <label class="row">
+      <span>语音台词</span>
+      <input id="soundVoice" type="checkbox" />
+    </label>
+    <p class="hint">语音是本地 TTS 生成的占位素材；想换成真录音，用同名文件覆盖 assets/voice/ 即可。删掉那个文件夹就只剩音效。</p>
+    <div class="row slider-row">
+      <span>音量</span>
+      <input id="soundVolume" type="range" min="0" max="1" step="0.01" />
+      <b id="soundVolumeValue">70%</b>
+    </div>
+    <p class="hint">摸头呼噜、跺脚、点击应答都是本机合成的音效（tools/make-sounds.mjs），没有外部素材。</p>
+  </section>
+
+  <section>
+    <h2>AI 状态接口</h2>
+    <p id="agentHint" class="hint">本地监听，只接受带 token 的请求。让 Claude Code / Codex 之类在跑任务时顺手 POST 一下，她就会跟着变表情。</p>
+    <code id="agentCurl" class="code"></code>
+    <div class="actions">
+      <button id="copyAgent" type="button">复制 curl</button>
+    </div>
   </section>
 
   <section>
@@ -38,12 +140,11 @@
   </section>
 
   <section>
-    <h2>互动</h2>
+    <h2>预览</h2>
     <div class="actions">
       <button id="actions" type="button">动作展示</button>
       <button id="outfits" type="button">换装</button>
     </div>
-    <p class="hint">会弹出预览窗口，看过再决定用不用到桌宠上。</p>
   </section>
 
   <section>
@@ -62,7 +163,8 @@
 
   <footer>
     <span id="version"></span>
+    <span id="build" class="build"></span>
   </footer>
-  <script src="./settings.js"></script>
+  <script type="module" src="./settings.js"></script>
 </body>
 </html>

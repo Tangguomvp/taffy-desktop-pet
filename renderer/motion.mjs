@@ -25,11 +25,19 @@ const easeInOutCubic = (value) => {
   return x < 0.5 ? 4 * x * x * x : 1 - ((-2 * x + 2) ** 3) / 2;
 };
 
-// 转动用正弦缓动：两端速度归零，中段比 cubic 平缓，读起来是"转"而不是"甩"
-const easeInOutSine = (value) => {
-  const x = clamp01(value);
-  return 0.5 - Math.cos(Math.PI * x) / 2;
-};
+// 对梯形速度曲线的两头用三次缓动再积分，起转、匀速、刹停的加速度连续。
+function turnFraction(value) {
+  const x = clamp01(value), ramp = .28;
+  const edge = t => ramp * t ** 3 * (1 - t * .5) / (1 - ramp);
+  if (x < ramp) return edge(x / ramp);
+  if (x > 1 - ramp) return 1 - edge((1 - x) / ramp);
+  return (x - ramp * .5) / (1 - ramp);
+}
+
+// 预览、游乐屋、桌宠共用秒数。连转不重复蓄势与收势。
+export function spinDuration(turns = 1) {
+  return .68 + 1.26 * turns;
+}
 
 // 高斯冲击：触地瞬间最强，之后快速衰减，并带一次反向余震
 const gauss = (x, mu, sigma) => Math.exp(-(((x - mu) / sigma) ** 2));
@@ -111,9 +119,10 @@ export function pickByAliasPriority(items, names) {
   return null;
 }
 
-export function facingYawForDirection(direction, blend = 1) {
-  if ((Number(blend) || 0) <= 0.001) return 0;
-  return direction < 0 ? -0.38 : 0.38;
+export function facingYawForDirection(direction, blend = 1, brisk = false) {
+  // 朝向也随动作权重收回来，停步后不用等到最后一帧才突然转身。
+  const yaw = (brisk ? .67 : .38) * clamp01(blend);
+  return yaw && direction < 0 ? -yaw : yaw;
 }
 
 // 离散动作互斥，走路与任何离散动作互斥。
@@ -148,12 +157,30 @@ function mixPose(a, b, t) {
   return out;
 }
 
+// 非周期关键帧，每段首尾速度和加速度都回零。错开输入相位可让肩和头有先后。
+function smoothKeys(keys, p) {
+  for (let i = 1; i < keys.length; i++) {
+    if (p <= keys[i][0]) {
+      const [x0, v0] = keys[i - 1];
+      const [x1, v1] = keys[i];
+      const t = smootherstep((p - x0) / Math.max(1e-6, x1 - x0));
+      return v0 + (v1 - v0) * t;
+    }
+  }
+  return keys[keys.length - 1][1];
+}
+
 export function sampleIdleMotion(seconds) {
   const t = Number(seconds) || 0;
   const breath = Math.sin(t * 1.72) * 0.012;
   const weightShift = Math.sin(t * 0.61 + 0.45);
+  const breatheR = .051 * Math.sin(t * 1.23 - .37) + .029 * weightShift;
+  const breatheL = .046 * Math.sin(t * 1.15 + .93) - .031 * weightShift;
   return {
     breath,
+    shoulderR: .012 * Math.sin(t * 1.72 - .54) + .007 * weightShift,
+    shoulderL: .011 * Math.sin(t * 1.72 - .68) - .007 * weightShift,
+    ...softFingers(breatheR, breatheL),
     centerY: Math.sin(t * 1.72 - 0.35) * 0.026,
     bodyX: weightShift * 0.018,
     bodyZ: weightShift * 0.028 + Math.sin(t * 1.13) * 0.009,
@@ -166,102 +193,35 @@ export function sampleIdleMotion(seconds) {
 }
 
 // ---------------------------------------------------------------------------
-// 张臂转圈：反向扭身蓄势 → 张臂起转 → 空中旋转（收一条腿）→ 落地下蹲卸力 → 收臂回正
-// 旋转靠手臂张开起势、靠落地屈膝收势，中间是匀速偏减速的转动。
+// 张臂转圈（站着转）：反向扭身蓄势 → 张臂原地转满一圈 → 收臂站定。
+// 腿全程不动：不抬腿、不屈膝、重心不上下——脚一旦离地/落地，看起来就像"踢一下"。
 // ---------------------------------------------------------------------------
 
 export function sampleSpinMotion(progress) {
   const p = clamp01(progress);
-  const prepEnd = 0.12;
-  const airEnd = 0.76;
-  const settleEnd = 0.9;
-
-  if (p <= prepEnd) {
-    // 预备：身体先朝反方向拧一点，重心下沉，手臂收在身侧
-    const prep = smootherstep(p / prepEnd);
-    return {
-      turns: -0.055 * prep,
-      centerY: plantedCenterY(0.07 * prep, -0.12 * prep, 0, 0),
-      bodyX: 0.05 * prep,
-      bodyZ: -0.04 * prep,
-      armOpen: 0.12 * prep,
-      legR: 0.07 * prep,
-      legRZ: -0.03 * prep,
-      kneeR: -0.12 * prep,
-      footR: 0.03 * prep,
-      legL: 0,
-      kneeL: 0,
-      footL: 0,
-    };
-  }
-
-  if (p < airEnd) {
-    const travel = (p - prepEnd) / (airEnd - prepEnd);
-    const arc = Math.sin(travel * Math.PI);
-    // 起转靠躯干回弹带一点初速度，之后按正弦收速，停的时候不会硬刹
-    const turnEase = 0.15 * travel + 0.85 * easeInOutSine(travel);
-    const liftR = 0.52 * arc;
-    const liftL = -0.07 * arc;
-    return {
-      turns: -0.055 + 1.055 * turnEase,
-      // 支撑腿（左腿几乎伸直）决定身体高度，抬起的右腿自然离地
-      centerY: plantedCenterY(liftR, -0.95 * arc, liftL, -0.12 * arc) + 1.05 * arc,
-      bodyX: 0.08 * arc * Math.cos(travel * Math.PI * 2),
-      bodyZ: -0.085 * arc,
-      // 手臂在起转阶段就完全张开（产生角动量），落地前才开始收
-      armOpen: Math.min(1, smootherstep(travel / 0.3)),
-      legR: 0.52 * arc,
-      legRZ: -0.26 * arc,
-      kneeR: -0.95 * arc,
-      footR: 0.18 * arc,
-      legL: -0.07 * arc,
-      kneeL: -0.12 * arc,
-      footL: 0.05 * arc,
-    };
-  }
-
-  if (p < settleEnd) {
-    // 接地：重心继续下沉到最低点，抬起的腿放下并屈膝吸收冲击
-    const u = (p - airEnd) / (settleEnd - airEnd);
-    const drop = easeOutCubic(u);
-    // 双腿对称屈膝，脚才会一起踩到地上；一腿弯一腿直会变成单腿站立
-    const bend = -0.52 * drop;
-    const swing = 0.06 * Math.sin(Math.PI * u);
-    return {
-      turns: 1,
-      centerY: groundedCenterY(swing, bend),
-      bodyX: 0.05 * Math.sin(Math.PI * u),
-      bodyZ: 0.03 * drop,
-      // 接地的瞬间手臂还在张开，落地过程中自然垂下收拢
-      armOpen: 1 - smootherstep(u),
-      // 接地的腿先向前探一点再收回站直，避免"腿凭空消失"
-      legR: swing,
-      legRZ: -0.05 * Math.sin(Math.PI * u),
-      kneeR: bend,
-      footR: 0.05 * Math.sin(Math.PI * u),
-      legL: swing,
-      kneeL: bend,
-      footL: 0,
-    };
-  }
-
-  // 站直回正
-  const u = (p - settleEnd) / (1 - settleEnd);
-  const rise = smootherstep(u);
-  const bend = -0.52 * (1 - rise);
+  const wind = smootherstep(p / .15);
+  const turn = turnFraction((p - .15) / .68);
+  const focus = phaseEnvelope(p, .11, .89);
+  // 视线先留在观众身上，转到背面时抢先回头。腰肩略慢，收势时轻轻回弹。
+  const spot = smoothKeys([[0,0],[.15,.14],[.35,-.32],[.43,-.36],[.6,.35],[.77,.11],[.91,-.04],[1,0]],p);
+  const twist = smoothKeys([[0,0],[.135,-.12],[.33,.065],[.56,.02],[.77,.12],[.91,-.034],[1,0]],p);
+  const trail = smoothKeys([[0,0],[.14,-.064],[.39,.18],[.6,.16],[.82,-.09],[.95,.012],[1,0]],p);
+  const lean = smoothKeys([[0,0],[.15,-.045],[.41,.062],[.68,.041],[.854,-.038],[1,0]],p);
+  const right = phaseEnvelope(p, .356, .69);
+  const left = phaseEnvelope((p - .042) / .958, .395, .71);
+  // 起转先带右手，逐渐打开左手。回正时屈肘吸收惯性，手指最后收拢。
   return {
-    turns: 1,
-    centerY: groundedCenterY(0, bend),
-    bodyX: 0,
-    bodyZ: 0.03 * (1 - rise),
-    armOpen: 0,
-    legR: 0,
-    legRZ: 0,
-    kneeR: bend,
-    footR: 0,
-    legL: 0,
-    kneeL: bend,
-    footL: 0,
+    turns: turn - .031 * wind * (1 - turn),
+    headY: spot, upperY: twist, armLag: trail,
+    headX: smoothKeys([[0,0],[.13,.064],[.45,-.071],[.74,-.042],[.87,.094],[1,0]], p),
+    smileEyes: .92 * smoothKeys([[.74,0],[.82,1],[.87,1],[.978,0]], p),
+    bodyX: lean, bodyZ: smoothKeys([[0,0],[.14,.055],[.45,-.05],[.7,-.03],[.855,.063],[1,0]], p),
+    armOpen: .455 * (right + left),
+    armLead: .42 * (right - left) + .038 * Math.sin(2 * Math.PI * p) * focus,
+    gather: .14 * phaseEnvelope(p, .12, .155) * (1 - right) + .19 * phaseEnvelope((p - .64) / .36, .55, .63),
+    unfold: .56 * phaseEnvelope((p - .095) / .905, .36, .66),
+    ground: focus, centerY: 0,
+    legR: 0, legRZ: 0, kneeR: 0, footR: 0, legL: 0, kneeL: 0, footL: 0,
   };
 }
 
@@ -282,21 +242,28 @@ export function sampleTouchFaceMotion(progress) {
     return { weight: 0, targetXOffset: 0, targetYOffset: 0, headX: 0, headY: 0, headZ: 0, bodyX: 0, bodyZ: 0 };
   }
 
-  const approach = Math.sin(Math.min(1, p / 0.26) * Math.PI);
+  const approach = Math.sin(handLead * Math.PI);
   // 轻抚：主频 + 呼吸频叠加，避免机械的单频正弦
   const caressT = Math.max(0, Math.min(1, (p - 0.3) / 0.42));
-  const caress = caressT > 0 && caressT < 1 ? Math.sin(caressT * Math.PI * 2) * 0.045 : 0;
+  const caress = Math.sin(smootherstep(caressT) * Math.PI * 2);
+  const contact = phaseEnvelope((p - .19) / .65, .26, .72);
   const breath = Math.sin(p * Math.PI * 5) * 0.012;
   // 抬手中段一次极轻的迟疑（害羞会先缩一下再贴上）
   const hesitate = Math.sin(Math.min(1, Math.max(0, (p - 0.2) / 0.1)) * Math.PI) * -0.05;
 
   return {
     weight: handLead,
-    targetXOffset: -0.12 * approach * handLead + hesitate * handLead,
-    targetYOffset: (0.07 + caress + breath) * handLead,
+    targetXOffset: (-.27 * approach + hesitate + .09 * caress) * handLead,
+    targetYOffset: (.07 + .095 * caress + breath - .2 * approach) * handLead,
+    targetZOffset: .13 * approach + .045 * contact,
+    shoulderR: .058 * phaseEnvelope(p, .23, .68) - .016 * contact,
+    indexR: -.145 * contact, middleR: -.106 * contact + .039 * caress,
+    ringR: .035 * contact + .073 * caress, pinkyR: .162 * contact + .042 * caress,
+    thumbR: .091 * contact,
+    smileEyes: .87 * phaseEnvelope((p - .38) / .28, .33, .58),
     headX: 0.03 * headLag,
     headY: 0.05 * headLag,
-    headZ: -0.08 * headLag,
+    headZ: (-.079 + .018 * caress) * headLag,
     bodyX: 0.012 * headLag,
     bodyZ: -0.028 * headLag,
   };
@@ -341,7 +308,7 @@ export function sampleStompMotion(progress) {
   const rest = stompRestPose();
   // A 抬腿：重心先挪到支撑腿上，抬起的膝盖收在身前
   const raised = {
-    centerX: -0.075,
+    centerX: 0.075,
 
     bodyX: 0.045,
     bodyZ: -0.055,
@@ -349,10 +316,9 @@ export function sampleStompMotion(progress) {
     headZ: 0.025,
     upperY: 0.045,
     lowerY: -0.05,
-    // Positive hip X lifts the thigh forward; bent knee keeps the foot under
-    // the skirt. Do not translate D-bones — that detaches the visible foot.
+    // 右腿抬起，左膝微屈，左脚掌贴地。不要直接平移 D 骨。
     legR: 0.55,
-    legL: 0.05,
+    legL: 0.04,
     legRZ: -0.07,
     legLZ: 0.03,
     legRX: 0,
@@ -360,18 +326,18 @@ export function sampleStompMotion(progress) {
     legLX: 0,
     legLY: 0,
     kneeR: -1.1,
-    kneeL: 0.05,
+    kneeL: -0.08,
     ankleR: 0.2,
     ankleL: 0,
     footR: 0.24,
-    footL: 0.02,
+    footL: 0.04,
     armR: 0.34,
     armL: -0.28,
     impact: 0,
   };
   // C 下踩到底：腿已经伸出去，脚掌朝下准备拍地
   const strike = {
-    centerX: -0.02,
+    centerX: 0.02,
 
     bodyX: 0.02,
     bodyZ: -0.02,
@@ -380,7 +346,7 @@ export function sampleStompMotion(progress) {
     upperY: 0.02,
     lowerY: -0.02,
     legR: 0.05,
-    legL: 0.02,
+    legL: 0.03,
     legRZ: -0.02,
     legLZ: 0.01,
     legRX: 0,
@@ -388,18 +354,18 @@ export function sampleStompMotion(progress) {
     legLX: 0,
     legLY: 0,
     kneeR: -0.12,
-    kneeL: 0.03,
+    kneeL: -0.06,
     ankleR: 0.06,
     ankleL: 0,
-    footR: -0.12,
-    footL: 0.01,
+    footR: 0.06,
+    footL: 0.03,
     armR: 0.16,
     armL: -0.2,
     impact: 0,
   };
   // D 触地：身体被压下去，支撑腿弯曲，冲击沿着躯干传到头上
   const planted = {
-    centerX: 0.045,
+    centerX: -0.045,
 
     bodyX: -0.05,
     bodyZ: 0.045,
@@ -407,8 +373,8 @@ export function sampleStompMotion(progress) {
     headZ: -0.03,
     upperY: -0.035,
     lowerY: 0.035,
-    legR: 0.04,
-    legL: -0.02,
+    legR: 0.18,
+    legL: 0.18,
     legRZ: 0.02,
     legLZ: -0.01,
     legRX: 0,
@@ -420,15 +386,15 @@ export function sampleStompMotion(progress) {
     kneeL: -0.38,
     ankleR: 0.05,
     ankleL: 0,
-    footR: 0.08,
-    footL: -0.02,
+    footR: 0.165,
+    footL: 0.165,
     armR: -0.15,
     armL: 0.13,
     impact: 0,
   };
   // E 余震回弹：身体弹起来一点再落回站姿
   const recoil = {
-    centerX: -0.015,
+    centerX: 0.015,
 
     bodyX: -0.02,
     bodyZ: 0.018,
@@ -437,7 +403,7 @@ export function sampleStompMotion(progress) {
     upperY: -0.012,
     lowerY: 0.012,
     legR: 0.02,
-    legL: 0,
+    legL: 0.025,
     legRZ: 0.01,
     legLZ: 0,
     legRX: 0,
@@ -448,8 +414,8 @@ export function sampleStompMotion(progress) {
     kneeL: -0.05,
     ankleR: 0.02,
     ankleL: 0,
-    footR: 0.03,
-    footL: 0,
+    footR: 0.01,
+    footL: 0.025,
     armR: -0.06,
     armL: 0.05,
     impact: 0,
@@ -482,77 +448,116 @@ export function sampleStompMotion(progress) {
 // ---------------------------------------------------------------------------
 
 export const WALK_STEP_RATE = 2.2; // 步/秒
+export const BRISK_STEP_RATE = 3.1;
 
-// 右膝：u = 0 摆动中期（最大屈曲）→ 0.25 脚跟着地 → 0.5 单腿支撑中期 → 0.75 蹬离 → 回到 0
-// 摆动期屈曲收到 0.78/0.75，避免脚后跟抬得过高从裙摆下方穿出。
-const KNEE_CURVE = makeCurve([
-  [0.0, 0.78],
-  [0.25, 0.09],
-  [0.35, 0.3],
-  [0.5, 0.07],
-  [0.65, 0.05],
-  [0.75, 0.35],
-  [0.9, 0.75],
-]);
+// 相位 0.25 附近右脚着地，0.5 为右脚单腿支撑，0.75 附近右脚蹬离。
+// 步幅是模型空间里相邻两次落脚之间的距离，按真实腿长等比调整。
+const WALK = {
+  rate: WALK_STEP_RATE, stride: 2.64, push: 0.75,
+  knee: makeCurve([
+    [0, .72], [.12, .45], [.22, .29], [.25, .31], [.34, .43],
+    [.50, .065], [.61, .08], [.69, .21], [.75, .335], [.90, .84],
+  ]),
+  pitch: makeCurve([
+    [0, -.09], [.12, -.10], [.25, -.28], [.35, -.085], [.44, 0],
+    [.50, .032], [.58, .06], [.65, .125], [.75, .29], [.80, .31], [.91, .095],
+  ]),
+};
+const TROT = {
+  rate: BRISK_STEP_RATE, stride: 3.45, push: 0.69,
+  knee: makeCurve([
+    [0, .96], [.14, .47], [.25, .20], [.31, .24], [.41, .55],
+    [.50, .44], [.60, .29], [.69, .42], [.80, .88], [.91, 1.11],
+  ]),
+  pitch: makeCurve([
+    [0, .045], [.14, -.13], [.25, -.105], [.31, -.07], [.40, 0],
+    [.50, .04], [.60, .10], [.69, .29], [.80, .39], [.90, .26],
+  ]),
+};
 
-// 右踝：负 = 脚尖上翘（背屈），正 = 脚掌下踩（跖屈）
-const ANKLE_CURVE = makeCurve([
-  [0.0, -0.18],
-  [0.18, -0.06],
-  [0.25, -0.1],
-  [0.33, 0.06],
-  [0.5, 0.0],
-  [0.65, 0.16],
-  [0.75, 0.34],
-  [0.84, -0.04],
-  [0.92, -0.16],
-]);
+function gaitLeg(gait, u, amount, scale) {
+  // 支撑期让鞋底以桌宠的平移速度向后走，摆动期平滑追回双倍步幅。
+  // 两段交界处的速度和加速度相同，脚跟落地时不向前蹭。
+  const phase = u < 1 - gait.push ? u + 1 : u;
+  const t = clamp01((phase - gait.push) / (2 - 2 * gait.push));
+  // 慢走时脚跟在身后多停留一拍，先屈膝再向前摆。
+  const swing = smootherstep(gait === WALK ? t ** 1.65 : t);
+  const travel = 2 * gait.stride * scale * amount * (0.5 - phase + swing);
+  const knee = -gait.knee(u) * amount;
+  const foot = gait.pitch(u) * amount * (0.25 + 0.75 * amount);
 
-export function sampleWalkMotion(seconds, strength = 1) {
+  // 1883 实测，膝、踝骨相对父骨的前后偏移为 +0.019 / -0.236。
+  // 鞋底在踝下 0.967。先扣除鞋底滚动，再由指定的前后位置反解屈髋角。
+  const { upper, lower } = legRig;
+  const kneeZ = .019 * scale, ankleZ = -.236 * scale, sole = .967 * scale;
+  const a = upper + lower * Math.cos(knee) - ankleZ * Math.sin(knee);
+  const b = kneeZ + lower * Math.sin(knee) + ankleZ * Math.cos(knee);
+  const z = travel + kneeZ + ankleZ + sole * Math.sin(foot);
+  const hip = Math.asin(Math.max(-1, Math.min(1, z / Math.hypot(a, b)))) - Math.atan2(b, a);
+  // 取鞋跟和鞋尖较低的一端作支点，算出脚接触地面时的骨盆高度。
+  const roll = Math.sin(foot);
+  const ground = groundedCenterY(hip, knee) - kneeZ * Math.sin(hip) - ankleZ * Math.sin(hip + knee)
+    - sole * (1 - Math.cos(foot)) + scale * Math.max(-.66 * roll, 1.1 * roll);
+  return { hip, knee, foot, ground };
+}
+
+export function sampleWalkMotion(seconds, strength = 1, brisk = false, direction = -1) {
+  const gait = brisk ? TROT : WALK;
   const amount = clamp01(strength);
-  const phase = (Number(seconds) || 0) * Math.PI * WALK_STEP_RATE;
+  const u = (((Number(seconds) || 0) * gait.rate / 2) % 1 + 1) % 1;
+  const phase = u * Math.PI * 2;
+  const scale = (legRig.upper + legRig.lower) / 5.4;
+  const r = gaitLeg(gait, u, amount, scale);
+  const l = gaitLeg(gait, (u + 0.5) % 1, amount, scale);
+
+  // 小跑蹬离时有一小段腾空。两脚换重时柔和地接上抛物线，减速后自然消失。
+  let centerY = Math.max(r.ground, l.ground);
+  if (brisk) {
+    const dt = ((u + .04) % .5) - .25;
+    const flight = scale * (.04 - 14 * dt * dt) * amount * amount;
+    const width = .055 * scale * amount;
+    const overlap = Math.max(0, width - Math.abs(flight - centerY));
+    centerY = Math.max(centerY, flight) + (width ? overlap * overlap / (4 * width) : 0);
+  }
+
   const step = Math.sin(phase);
-  const u = (((phase / (Math.PI * 2)) % 1) + 1) % 1;
-  const kneeR = -KNEE_CURVE(u) * amount;
-  const kneeL = -KNEE_CURVE((u + 0.5) % 1) * amount;
-  const footR = ANKLE_CURVE(u) * amount;
-  const footL = ANKLE_CURVE((u + 0.5) % 1) * amount;
-  // 髋：前摆幅度略大于后摆，所以叠加一个二次项。
-  // 幅度收到 ±0.44/±0.36（约 25°/21°）——过大时大腿会从裙摆正面穿出来。
-  const hipR = (0.4 * step + 0.04 * step * step) * amount;
-  const hipL = (-0.4 * step + 0.04 * step * step) * amount;
+  const swing = Math.sin(phase - .09);
+  const arm = swing * (brisk ? .43 : .34);
+  const elbow = brisk ? .63 : .22;
+  const bend = swing * (brisk ? .20 : .13);
+  const reach = .045 * swing * swing - (brisk ? .13 : 0);
+  const pitch = (brisk ? .074 : .018) + .01 * Math.sin(2 * phase - .36);
+  const turn = -Math.sin(phase - .24) * (brisk ? .11 : .075);
+  // 普通步行仅侧身约 22°。视角更近的腿投影更长，前后脚分别做少许横向补偿。
+  const lateral = brisk ? 0 : step * amount;
+  const side = direction < 0 ? -1 : 1;
+  const follow = Math.sin(phase - .43);
+  const curl = brisk ? .29 : .068;
+  const flex = brisk ? .15 : .106;
   return {
-    // 重心始终偏向支撑腿：右腿支撑在 phase=π，所以取 -cos
-    centerX: -Math.cos(phase) * 0.03 * amount,
-    // 双腿支撑时最低，单腿支撑（phase=0/π）时最高
-    centerY: Math.abs(Math.cos(phase)) * 0.032 * amount,
-    bodyX: (-0.048 + Math.cos(phase) * 0.02) * amount,
-    bodyZ: step * 0.035 * amount,
-    // 肩带与骨盆反向旋转，且肩带慢半拍
-    upperY: -Math.sin(phase - 0.3) * 0.12 * amount,
-    lowerY: Math.sin(phase) * 0.09 * amount,
-    // 头部反向补偿，走路时视线不该跟着身体一起晃
-    headX: -Math.sin(phase + 0.5) * 0.02 * amount,
-    headY: -Math.sin(phase - 0.4) * 0.022 * amount,
-    legR: hipR,
-    legL: hipL,
-    legRZ: -step * 0.03 * amount,
-    legLZ: step * 0.03 * amount,
-    legRX: 0,
-    legRY: 0,
-    legLX: 0,
-    legLY: 0,
-    kneeR,
-    kneeL,
-    ankleR: 0,
-    ankleL: 0,
-    footR,
-    footL,
-    // 手臂与腿反相，且前摆幅度大于后摆（真人前屈比后伸大）；前摆时肘部收得更紧
-    armR: (-0.34 * step + 0.05 * step * step) * amount,
-    armL: (0.34 * step + 0.05 * step * step) * amount,
-    elbowR: (0.2 - 0.16 * step) * amount,
-    elbowL: (0.2 + 0.16 * step) * amount,
+    ...softFingers((curl - flex * follow) * amount, (curl + flex * follow) * amount),
+    shoulderR: (.016 - .026 * swing) * amount,
+    shoulderL: (.016 + .026 * swing) * amount,
+    centerX: -Math.cos(phase) * .018 * amount,
+    centerY,
+    bodyX: pitch * amount,
+    bodyZ: step * .024 * amount,
+    upperY: turn * amount,
+    lowerY: step * .05 * amount,
+    // 上身随步伐轻转，颈部做相反补偿，视线不随肩膀来回甩。
+    headX: -pitch * .76 * amount,
+    headY: -turn * .74 * amount,
+    legR: r.hip, legL: l.hip,
+    legRZ: lateral * (.006 - .028 * side), legLZ: lateral * (.006 + .028 * side),
+    legRX: 0, legRY: 0, legLX: 0, legLY: 0,
+    kneeR: r.knee, kneeL: l.knee,
+    ankleR: r.foot + r.hip + r.knee,
+    ankleL: l.foot + l.hip + l.knee,
+    footR: r.foot, footL: l.foot,
+    armR: (reach - arm) * amount,
+    armL: (reach + arm) * amount,
+    elbowR: (elbow - bend + .034 * follow) * amount,
+    elbowL: (elbow + bend - .034 * follow) * amount,
   };
 }
 
@@ -588,35 +593,178 @@ export function sampleWaveMotion(progress) {
   const p = clamp01(progress);
   if (p <= 0 || p >= 1) return gestureRestPose();
 
-  // 抬手/放手各占四分之一，中间是挥手停留段
-  const raise = smootherstep(clamp01(p / 0.26));
-  const lower = smootherstep(clamp01((1 - p) / 0.3));
-  const lift = Math.min(raise, lower);
-  // 抬手先往外下方走一段弧线，手不会沿着直线"弹"到目标点
-  const arc = Math.sin(clamp01(lift) * Math.PI);
-  const hold = phaseEnvelope(p, 0.34, 0.64);
-  const swingPhase = ((p - 0.26) / 0.48) * Math.PI * 2 * 2.2;
-  const swing = Math.sin(swingPhase);
-  const tilt = Math.sin(swingPhase * 0.5);
+  const lift = phaseEnvelope(p, 0.27, 0.69);
+  const arc = Math.sin(lift * Math.PI);
+  const tilt = phaseEnvelope((p - 0.075) / 0.925, 0.32, 0.76);
+  // 到脸侧再挥两下，第二下稍轻。用摆动的平方画弧线，过中线时肩不会突然抖一下。
+  const swingTime = clamp01((p - 0.21) / 0.54);
+  const swing = Math.sin(swingTime * 4 * Math.PI)
+    * phaseEnvelope(swingTime, 0.13, 0.86) * (1 - 0.26 * swingTime);
+  const follow = Math.sin((p - 0.16) * 2 * Math.PI) * tilt;
+  // 手指比手腕稍晚到位，小指到食指依次松开，收手时再轻轻蜷起。
+  const flutter = lag => lift * (0.08 + 0.16 * Math.sin((swingTime - lag) * 4 * Math.PI) ** 2
+    + 0.29 * (1 - phaseEnvelope(p - lag * 0.5, 0.25, 0.66)));
 
   return {
     weight: lift,
-    // 抬手的肩膀会跟着耸起来，大臂才不是一条僵住的直线
-    shoulderR: 0.16 * lift + 0.03 * Math.abs(swing) * hold,
-    shoulderL: 0,
-    targetXOffset: -0.12 * arc + swing * 0.26 * hold,
-    targetYOffset: -0.3 * arc + 0.05 * Math.abs(swing) * hold,
-    targetZOffset: -0.12 * arc + 0.04 * lift,
+    shoulderR: .083 * phaseEnvelope(p, .23, .67) + .009 * swing ** 2,
+    shoulderL: -.011 * tilt,
+    wristR: .14 * swing,
+    thumbR: .052 * lift + .04 * swing,
+    smileEyes: .93 * phaseEnvelope((p - .317) / .234, .31, .56),
+    indexR: flutter(.09) * .58, middleR: flutter(.06) * .85,
+    ringR: flutter(.03), pinkyR: flutter(0) * 1.18,
+    targetXOffset: -0.14 * arc + swing * 0.34,
+    targetYOffset: -0.3 * arc + 0.08 * (lift - swing ** 2),
+    targetZOffset: -0.1 * arc + 0.04 * lift,
     targetXOffsetL: 0,
     targetYOffsetL: 0,
     targetZOffsetL: 0,
-    // 头比手慢半拍：手摆到中段头才跟着偏
-    headX: 0.02 * lift,
-    headY: 0.05 * lift + 0.02 * tilt * hold,
-    headZ: -0.07 * lift - 0.02 * swing * hold,
+    headX: 0.02 * tilt,
+    headY: 0.05 * tilt + 0.02 * follow,
+    headZ: -0.078 * tilt - 0.01 * follow,
     bodyX: -0.012 * lift,
-    bodyZ: 0.03 * tilt * lift,
-    upperY: 0.04 * tilt * lift,
+    bodyZ: 0.026 * follow,
+    upperY: 0.025 * follow,
+  };
+}
+
+// 猫爪打气：右爪先压低再上送，左爪晚一点接拍，两爪轻弹一下再放下。
+// 每拍先由肩带起，接着握爪、立腕，脑袋慢半拍跟进。
+const CHEER_BEAT = [[.22, 0], [.295, -.17], [.40, 1], [.43, .98], [.545, -.1], [.625, 0]];
+
+export function sampleCheerMotion(progress) {
+  const p = clamp01(progress);
+  if (p <= 0 || p >= 1) return gestureRestPose();
+  const lift = phaseEnvelope(p, .245, .765);
+  const arc = Math.sin(lift * Math.PI);
+  const beat = t => smoothKeys(CHEER_BEAT, t);
+  // 第二下更利落，给最后两只爪子一起打气留出时间。
+  const leftTime = .4 + (p - .62) * 1.18;
+  const right = beat(p), left = beat(leftTime);
+  const leadR = beat(p + .024), leadL = beat(leftTime + .024);
+  const follow = beat(p - .035) - beat(leftTime - .035);
+  const bounce = smoothKeys([[.676, 0], [.718, -.075], [.783, .27], [.9, 0]], p);
+  const nod = smoothKeys([[.67, 0], [.753, -.06], [.837, .126], [.97, 0]], p);
+  // 基础手型是握拳。小指最先收，食指和拇指在稍后合拢，回落时逐渐松爪。
+  const fingers = {};
+  for (const [side, t] of [["R", p], ["L", leftTime]]) {
+    const release = lag => lift * (1 - Math.max(0, beat(t + .049 - lag), bounce * 2.5));
+    // 握稳时也给掌垫留一点余量，尤其是最长的中指。
+    fingers["pinky" + side] = -.04 * lift - .81 * release(0);
+    fingers["ring" + side] = -.11 * lift - .81 * release(.008);
+    fingers["middle" + side] = -.23 * lift - .77 * release(.016);
+    fingers["index" + side] = -.14 * lift - .99 * release(.024);
+    fingers["thumb" + side] = -.06 * lift - .73 * release(.032);
+  }
+  return {
+    ...fingers,
+    weight: lift,
+    shoulderR: .048 * lift + .045 * leadR,
+    shoulderL: .048 * lift + .045 * leadL,
+    targetXOffset: -.31 * arc - .28 * leadR + .11 * left + .32 * bounce,
+    targetXOffsetL: .31 * arc + .32 * leadL - .11 * right - .32 * bounce,
+    targetYOffset: -.26 * arc + .89 * right - .12 * left + bounce,
+    targetYOffsetL: -.26 * arc + .83 * left - .12 * right + bounce,
+    targetZOffset: -.08 * arc + .21 * beat(p - .018) + .36 * bounce,
+    targetZOffsetL: -.08 * arc + .25 * beat(leftTime - .018) + .36 * bounce,
+    wristR: .28 * beat(p - .012), wristL: .28 * beat(leftTime - .012),
+    smileEyes: .95 * smoothKeys([[.275,0],[.385,1],[.443,1],[.535,0],[.689,0],[.76,1],[.839,1],[.958,0]], p),
+    headX: .056 * lift - .12 * (right + left) + nod,
+    headY: -.082 * follow,
+    headZ: .155 * follow,
+    bodyX: .038 * lift - .057 * (right + left) + .26 * nod,
+    bodyZ: -.05 * (leadR - leadL),
+    upperY: .078 * (leadR - leadL),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 剪刀手 / 比个耶：抬手 → 歪头 → 小幅度晃两下 → 收回
+// 辨识度全在两件事上：手型（GESTURE_TARGETS.peace.handShape = peace）和歪头，
+// 所以手臂不用大幅摆——手一摆，"耶"的手型就糊了。
+// ---------------------------------------------------------------------------
+
+export function samplePeaceMotion(progress) {
+  const p = clamp01(progress);
+  if (p <= 0 || p >= 1) return gestureRestPose();
+
+  const raise = smootherstep(clamp01(p / 0.24));
+  const lower = smootherstep(clamp01((1 - p) / 0.28));
+  const lift = Math.min(raise, lower);
+  // 抬手走弧线，别沿直线弹到目标点
+  const arc = Math.sin(clamp01(lift) * Math.PI);
+  const hold = phaseEnvelope(p, 0.3, 0.72);
+  const wobble = Math.sin((p - 0.3) * Math.PI * 2 * 1.6) * hold;
+  // 歪头比抬手晚 0.1 起步、比收手早回：先摆好"耶"，头再跟着歪过去，
+  // 两个动作同时到位会读成"整颗头被手带过去"。
+  const tiltIn = smootherstep(clamp01((p - 0.1) / 0.26));
+  const tilt = Math.min(tiltIn, lower);
+
+  return {
+    weight: lift,
+    shoulderR: .091 * phaseEnvelope(p, .206, .69) + .012 * wobble,
+    shoulderL: -.011 * tilt,
+    wristR: .078 * wobble - .08 * arc,
+    wink: .97 * phaseEnvelope((p - .377) / .234, .27, .61),
+    thumbR: -.34 * arc,
+    pinkyR: -.21 * arc, ringR: -.42 * arc,
+    targetXOffset: -0.1 * arc + wobble * 0.06,
+    indexR: 1.13 * lift * (1 - phaseEnvelope(p, .29, .71)),
+    middleR: 1.25 * lift * (1 - phaseEnvelope(p, .35, .67)),
+    targetYOffset: -.26 * arc + .048 * wobble ** 2,
+    targetZOffset: -.1 * arc + .05 * lift + .16 * phaseEnvelope((p - .25) / .495, .345, .62),
+    targetXOffsetL: 0,
+    targetYOffsetL: 0,
+    targetZOffsetL: 0,
+    headY: 0.03 * lift,
+    // 歪头：头骨绕 +Z 正转会把头顶送向 -X（她的右侧 = 画面左边），
+    // 所以要往**画面右边**歪得用负角度。
+    headZ: -0.21 * tilt + 0.02 * wobble * tilt,
+    // 顺带让头顶往歪的方向偏一点点，否则像整颗头绕着脖子硬转
+    headX: 0.02 * lift + 0.03 * tilt,
+    bodyX: -0.01 * lift,
+    bodyZ: 0.025 * lift,
+    upperY: 0.03 * lift,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 比心（**双手**）：两只手抬到下巴前向中线合拢，轻轻往前送一下
+//
+// 这条曲线原本就在，当年因为"IK 控制不了腕部朝向，两只手做不出指尖相碰的心形"
+// 被下线（见 docs/UNIMATE.md）。现在腕部朝向（WRIST.md）和手指 IK（FINGER-IK.md）
+// 都有了，手型交给 GESTURE_TARGETS.heart 的 palm + handShape + meet 去约束：
+// 曲线只管"把两只手送到位、合拢、递出去"，指尖怎么碰由 IK 负责。
+// ---------------------------------------------------------------------------
+
+export function sampleHeartMotion(progress) {
+  const p = clamp01(progress);
+  if (p <= 0 || p >= 1) return gestureRestPose();
+
+  const raise = smootherstep(clamp01(p / 0.28));
+  const lower = smootherstep(clamp01((1 - p) / 0.3));
+  const lift = Math.min(raise, lower);
+  // 先合拢，再整体往前送一下（心形的"递出去"）
+  const gather = smootherstep(clamp01((p - 0.18) / 0.3));
+  const pulse = Math.sin(clamp01((p - 0.34) / 0.36) * Math.PI);
+
+  return {
+    weight: lift,
+    shoulderR: 0.06 * lift,
+    shoulderL: 0.06 * lift,
+    targetXOffset: 0.1 * lift * gather + 0.03 * pulse,
+    targetYOffset: 0.05 * lift + 0.03 * pulse,
+    targetZOffset: 0.06 * lift + 0.06 * pulse,
+    targetXOffsetL: -0.1 * lift * gather - 0.03 * pulse,
+    targetYOffsetL: 0.05 * lift + 0.03 * pulse,
+    targetZOffsetL: 0.06 * lift + 0.06 * pulse,
+    headX: 0.015 * lift,
+    headY: 0.04 * lift,
+    headZ: -0.09 * lift,
+    bodyX: 0.008 * lift,
+    bodyZ: 0.025 * Math.sin(p * Math.PI * 2) * lift,
+    upperY: 0,
   };
 }
 
@@ -695,39 +843,199 @@ export function sampleClapMotion(progress) {
     upperY: 0,
   };
 }
-
 // ---------------------------------------------------------------------------
-// 比心：双手抬到下巴前合拢成心形，轻轻往前送一下
+// 理头发（手势，只由待机调度触发）：手抬到头侧 → 顺着头发往后捋两下 → 放下
+// 手掌朝后（-Z）贴着头发走，所以手位间隙允许很小（和摸脸一样属于"该贴上去"的动作）。
 // ---------------------------------------------------------------------------
 
-// 已下线：手指在 IK 下无法控制腕部朝向，两只手做不出"指尖相碰"的心形。恢复方式同上。
-export function sampleHeartMotion(progress) {
+export function sampleHairTuckMotion(progress) {
   const p = clamp01(progress);
   if (p <= 0 || p >= 1) return gestureRestPose();
 
-  const raise = smootherstep(clamp01(p / 0.28));
-  const lower = smootherstep(clamp01((1 - p) / 0.3));
+  const raise = smootherstep(clamp01(p / 0.3));
+  const lower = smootherstep(clamp01((1 - p) / 0.34));
   const lift = Math.min(raise, lower);
-  // 先合拢，再整体往前送一下（心形的"递出去"）
-  const gather = smootherstep(clamp01((p - 0.18) / 0.3));
-  const pulse = Math.sin(clamp01((p - 0.34) / 0.36) * Math.PI);
+  // 抬手走弧线，别沿直线弹过去
+  const arc = Math.sin(clamp01(lift) * Math.PI);
+  const hold = phaseEnvelope(p, 0.36, 0.68);
+  // 两下"往后捋"：沿头发方向小幅来回
+  const brush = Math.sin((p - 0.34) * Math.PI * 2 * 2) * hold;
+  // 头微微偏向手那边，手才不是凭空贴在旁边
+  const tilt = smootherstep(clamp01((p - 0.16) / 0.26)) * lower;
 
   return {
     weight: lift,
-    shoulderR: 0.06 * lift,
-    shoulderL: 0.06 * lift,
-    targetXOffset: 0.1 * lift * gather + 0.03 * pulse,
-    targetYOffset: 0.05 * lift + 0.03 * pulse,
-    targetZOffset: 0.06 * lift + 0.06 * pulse,
-    targetXOffsetL: -0.1 * lift * gather - 0.03 * pulse,
-    targetYOffsetL: 0.05 * lift + 0.03 * pulse,
-    targetZOffsetL: 0.06 * lift + 0.06 * pulse,
-    headX: 0.015 * lift,
-    headY: 0.04 * lift,
-    headZ: -0.09 * lift,
-    bodyX: 0.008 * lift,
-    bodyZ: 0.025 * Math.sin(p * Math.PI * 2) * lift,
+    shoulderR: .105 * lift + .014 * brush,
+    shoulderL: 0,
+    indexR: -.16 * hold, middleR: -.19 * hold + .055 * brush,
+    ringR: -.08 * hold + .08 * brush, pinkyR: .06 * hold + .094 * brush,
+    targetXOffset: -0.06 * arc + 0.1 * brush,
+    targetYOffset: -.22 * arc - .107 * brush,
+    targetZOffset: -0.08 * arc,
+    targetXOffsetL: 0,
+    targetYOffsetL: 0,
+    targetZOffsetL: 0,
+    headX: 0.02 * lift,
+    headY: 0.05 * lift,
+    headZ: 0.08 * tilt + 0.01 * brush,
+    bodyX: -0.01 * lift,
+    bodyZ: 0.02 * tilt,
+    upperY: 0.03 * tilt,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 打瞌睡 / 睡觉的姿态，按权重叠在待机之上（见 renderer/sleep.mjs）。
+// 和离散动作不同：它没有"开始/结束"，是一个持续状态，所以三条通道都是随时间的
+// 连续函数，不需要在某个 p 上归零。
+// ---------------------------------------------------------------------------
+
+// 待机呼吸 + 睡意，按 blend 插值：0 = 纯待机，1 = 纯睡着。
+// 两条曲线都是时间的连续函数（没有起止点），所以线性插值也不会产生跳变——
+// 这就是"困"和"醒"能平滑过渡的全部理由。
+export function sampleRestMotion(seconds, blend = 0) {
+  const w = clamp01(blend);
+  const idle = sampleIdleMotion(seconds);
+  if (w <= 0) return idle;
+  return mixPose(idle, sampleSleepMotion(seconds), w);
+}
+
+export function sampleSleepMotion(seconds) {
+  const t = Number(seconds) || 0;
+  // 呼吸放慢到 1/3（0.58 vs 待机的 1.72），幅度反而更大——睡着时呼吸更深
+  const breath = Math.sin(t * 0.58) * 0.027;
+  // 缓慢起伏的"点头打盹"：0..1，周期约 20 秒
+  const nod = 0.5 + 0.5 * Math.sin(t * 0.31 - 0.6);
+  return {
+    breath,
+    centerY: Math.sin(t * 0.58 - 0.4) * 0.05,
+    bodyX: 0.05 + nod * 0.03,
+    bodyZ: Math.sin(t * 0.23) * 0.014,
+    headX: 0.12 + nod * 0.12,
+    headY: Math.sin(t * 0.19) * 0.03,
+    headZ: Math.sin(t * 0.27) * 0.022,
     upperY: 0,
+    armR: Math.sin(t * 0.4) * 0.02,
+    armL: -Math.sin(t * 0.4) * 0.02,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 待机微动作（不进菜单）：空闲时随机叠在待机呼吸上播一小段。
+//
+// 三条都**不碰手臂 IK、不抬脚**——待机姿态下最怕的就是"手突然飞起来"或
+// "脚离地"，所以只用髋 / 膝 / 肩 / 头这些幅度小、好收敛、出错也不刺眼的通道。
+// 每条在 p=0 / p=1 都归零，和离散动作一样的约定。
+// ---------------------------------------------------------------------------
+
+// 重心换脚：髋部左右挪，支撑那侧的膝盖挺一点、另一侧松一点，头跟着慢半拍
+export function sampleIdleShiftMotion(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+
+  const env = phaseEnvelope(p, 0.22, 0.78);
+  const swing = Math.sin(p * Math.PI * 2); // 左 → 右 → 回中，首尾都在原点
+  const s = swing * env;
+  return {
+    ...rest,
+    centerX: 0.17 * s,
+    // 髋挪过去，上身反向倾一点才像"用腿撑着"，不是整个人平移
+    bodyZ: 0.05 * s,
+    upperY: -0.03 * s,
+    kneeR: -0.055 * Math.max(0, s),
+    kneeL: -0.055 * Math.max(0, -s),
+    headX: 0.012 * env,
+    headY: 0.045 * Math.sin(p * Math.PI * 2 - 0.6) * env,
+    headZ: -0.035 * s,
+  };
+}
+
+// 耸肩：两肩一起抬一下再落，头被"压"低一点（比歪头更小、更闷）
+export function sampleIdleShrugMotion(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+
+  const up = smootherstep(clamp01(p / 0.3)) * smootherstep(clamp01((1 - p) / 0.36));
+  return {
+    ...rest,
+    shoulderR: 0.13 * up,
+    shoulderL: 0.13 * up,
+    headX: 0.035 * up,
+    upperY: -0.02 * up,
+    centerY: -0.012 * up,
+  };
+}
+
+// 侧耳听：先转头，再把一边肩膀凑近，停一下后再小幅确认。
+export function sampleIdleListen(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+  const turn = phaseEnvelope(p, 0.24, 0.65);
+  const ear = smoothKeys([[0, 0], [.12, 0], [.37, 1], [.51, .76], [.64, 1.05], [.95, 0]], p);
+  return {
+    ...rest,
+    headY: -.19 * turn, headZ: .126 * ear, headX: -.033 * turn,
+    bodyZ: .046 * ear, upperY: -.043 * ear, shoulderL: .062 * ear,
+    armZL: .05 * ear, armZR: -.033 * ear,
+  };
+}
+
+// 看鞋尖：先低头，然后伸脚轻点一下。右脚的前移由髋和膝的夹角产生。
+export function sampleIdleToeTap(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+  const down = phaseEnvelope(p, .26, .73);
+  const leg = smoothKeys([[0, 0], [.15, 0], [.4, 1], [.69, 1], [.92, 0]], p);
+  const tap = smoothKeys([[0, 0], [.23, 0], [.39, 1], [.51, 0], [.62, .76], [.76, 0]], p);
+  const hip = .092 * leg;
+  const knee = -.064 * leg - .052 * tap;
+  return {
+    ...rest,
+    headX: .17 * down, headY: -.114 * leg, bodyX: .048 * leg,
+    upperY: -.056 * leg, bodyZ: -.032 * leg,
+    legR: hip, kneeR: knee, footR: .14 * tap - hip - knee,
+    armZR: -.08 * leg, armZL: .063 * leg,
+  };
+}
+
+// 哼小调：肩膀跟两拍，头稍稍落后。两侧手始终留在裙边外。
+export function sampleIdleHum(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+  const w = phaseEnvelope(p, .2, .74);
+  const beat = Math.PI * 4 * p;
+  const sway = Math.sin(beat) * w;
+  return {
+    ...rest,
+    headZ: .089 * Math.sin(beat - .56) * w, headX: -.036 * Math.cos(beat * 2) * w,
+    bodyZ: .052 * sway, upperY: .046 * Math.sin(beat - .34) * w,
+    shoulderR: .047 * (w + sway), shoulderL: .047 * (w - sway),
+    armR: -.065 * sway, armL: .065 * sway,
+    armZR: -.09 * w, armZL: .09 * w,
+  };
+}
+
+// 轻轻后仰：像叹了口气 / 伸了半个懒腰。手不动（举过头顶够不到，是那个老问题）
+export function sampleIdleLeanMotion(progress) {
+  const p = clamp01(progress);
+  const rest = bodyRestPose();
+  if (p <= 0 || p >= 1) return rest;
+
+  const bend = smootherstep(clamp01(p / 0.36)) * smootherstep(clamp01((1 - p) / 0.42));
+  const breath = Math.sin(p * Math.PI * 2);
+  return {
+    ...rest,
+    bodyX: -0.11 * bend, // 负 = 后仰（鞠躬前折是正的）
+    headX: -0.1 * bend,
+    shoulderR: 0.1 * bend,
+    shoulderL: 0.1 * bend,
+    upperY: 0.02 * breath * bend,
+    centerY: -0.015 * bend,
   };
 }
 
@@ -747,49 +1055,69 @@ export function sampleBowMotion(progress) {
   const bend = Math.min(down, up);
   // 停住的时候不是死帧，留一点呼吸
   const settle = Math.sin(clamp01((p - 0.26) / 0.4) * Math.PI) * 0.012;
+  const follow = phaseEnvelope((p - .042) / .958, .264, .685);
 
   const pose = {
     ...rest,
     bodyX: 0.34 * bend + settle,
-    headX: 0.13 * bend,
+    headX: .105 * bend + .052 * follow,
+    smileEyes: .84 * phaseEnvelope((p - .095) / .753, .24, .72),
+    shoulderR: -.038 * follow, shoulderL: -.032 * follow,
+    handW: follow, ...softFingers(-.158 * bend, -.144 * bend),
     upperY: -0.02 * bend,
     legR: 0.05 * bend,
     legL: 0.05 * bend,
     kneeR: -0.16 * bend,
     kneeL: -0.16 * bend,
-    footR: 0.05 * bend,
-    footL: 0.05 * bend,
-    armR: -0.14 * bend,
-    armL: -0.14 * bend,
-    elbowR: 0.2 * bend,
-    elbowL: 0.2 * bend,
+    footR: 0.09 * bend,
+    footL: 0.09 * bend,
+    armR: -.092 * bend - .067 * follow,
+    armL: -.09 * bend - .061 * follow,
+    elbowR: .128 * follow,
+    elbowL: .119 * follow,
   };
   pose.centerY = plantedCenterY(pose.legR, pose.kneeR, pose.legL, pose.kneeL);
   return pose;
 }
 
-// ---------------------------------------------------------------------------
+// 自然垂手时小指比食指更弯，拇指轻靠掌侧。各通道为相对放松手型的弧度。
+function softFingers(r, l) {
+  return {
+    thumbR: .25 * r, indexR: .56 * r, middleR: .78 * r, ringR: .94 * r, pinkyR: 1.09 * r,
+    thumbL: .25 * l, indexL: .56 * l, middleL: .78 * l, ringL: .94 * l, pinkyL: 1.09 * l,
+  };
+}
+
 // 点头答应：两下点头，身体跟着轻轻一沉（屈膝而不是把重心往地里压）
-// ---------------------------------------------------------------------------
+const NOD_KEYS = [
+  [0, 0], [0.1, -0.1], [0.3, 1], [0.495, -0.085],
+  [0.65, 0.73], [0.875, -0.055], [0.96, 0],
+];
 
 export function sampleNodMotion(progress) {
   const p = clamp01(progress);
   const rest = bodyRestPose();
   if (p <= 0 || p >= 1) return rest;
 
-  const env = phaseEnvelope(p, 0.14, 0.86);
-  const beat = Math.max(0, Math.sin(clamp01((p - 0.14) / 0.72) * Math.PI * 2 * 2));
-  const pose = { ...rest };
-  pose.headX = 0.3 * beat * env;
-  pose.headZ = -0.015 * env;
-  pose.bodyX = 0.04 * beat * env;
-  pose.upperY = 0.02 * beat * env;
-  pose.legR = 0.04 * beat * env;
-  pose.legL = 0.04 * beat * env;
-  pose.kneeR = -0.07 * beat * env;
-  pose.kneeL = -0.07 * beat * env;
-  pose.footR = 0.025 * beat * env;
-  pose.footL = 0.025 * beat * env;
+  // 先稍抬下巴，第二下较轻；上身约晚 55ms 吸收点头的力。
+  const beat = smoothKeys(NOD_KEYS, p);
+  const follow = smoothKeys(NOD_KEYS, p - 0.04);
+  const bend = follow * follow;
+  const trail = smoothKeys(NOD_KEYS, p - .064);
+  const pose = {
+    ...rest, handW: phaseEnvelope(p, .22, .8), ...softFingers(.155 * trail, .128 * trail),
+    eyeClose: .91 * phaseEnvelope((p - .181) / .235, .37, .55),
+    shoulderR: -.032 * follow, shoulderL: -.028 * follow,
+    armR: -.055 * trail, armL: -.047 * trail,
+    elbowR: .058 * trail, elbowL: .049 * trail,
+  };
+  pose.headX = 0.3 * beat;
+  pose.headZ = -0.018 * phaseEnvelope(p, 0.27, 0.72);
+  pose.bodyX = 0.045 * follow;
+  pose.upperY = 0.018 * follow;
+  pose.legR = pose.legL = 0.04 * bend;
+  pose.kneeR = pose.kneeL = -0.075 * bend;
+  pose.footR = pose.footL = 0.035 * bend;
   pose.centerY = plantedCenterY(pose.legR, pose.kneeR, pose.legL, pose.kneeL);
   return pose;
 }
@@ -803,15 +1131,23 @@ export function sampleShakeMotion(progress) {
   const rest = bodyRestPose();
   if (p <= 0 || p >= 1) return rest;
 
-  const env = phaseEnvelope(p, 0.12, 0.88);
-  const beat = Math.sin(clamp01((p - 0.12) / 0.76) * Math.PI * 2 * 2.6);
+  // 从第一摆逐渐衰减，肩带稍晚跟上；起止都在正弦过零处，不截断最后半拍。
+  const env = phaseEnvelope(p, 0.16, 0.8);
+  const sweep = (t) => Math.sin(t * Math.PI * 5)
+    * phaseEnvelope(t, 0.14, 0.72) * (1 - 0.52 * smootherstep((t - 0.28) / 0.5));
+  const beat = sweep(p);
+  const follow = sweep((p - 0.045) / 0.955);
   const pose = { ...rest };
-  pose.headY = 0.34 * beat * env;
-  pose.headZ = -0.05 * beat * env;
-  pose.upperY = -0.09 * beat * env;
-  pose.bodyZ = -0.04 * beat * env;
-  pose.armZR = -0.1 * env;
-  pose.armZL = 0.1 * env;
+  pose.headY = 0.34 * beat;
+  pose.headZ = -0.05 * beat;
+  pose.upperY = -0.07 * follow;
+  pose.bodyZ = -0.036 * follow;
+  pose.armZR = -.045 * env + .033 * follow;
+  pose.armZL = .045 * env + .033 * follow;
+  pose.armR = .059 * follow; pose.armL = -.059 * follow;
+  pose.shoulderR = .032 * follow; pose.shoulderL = -.032 * follow;
+  pose.handW = env;
+  Object.assign(pose, softFingers(.18 + .092 * follow, .18 - .092 * follow));
   return pose;
 }
 
@@ -827,11 +1163,17 @@ export function sampleTiltMotion(progress) {
   const env = phaseEnvelope(p, 0.22, 0.78);
   const drift = Math.sin(p * Math.PI * 2 * 0.8);
   const pose = { ...rest };
-  pose.headZ = 0.24 * env;
+  const follow = phaseEnvelope((p - .051) / .949, .233, .704);
+  pose.headZ = (.233 + .017 * drift) * env;
   pose.headY = 0.07 * env + 0.02 * drift * env;
   pose.headX = 0.02 * env;
-  pose.shoulderR = 0.07 * env;
-  pose.shoulderL = 0.03 * env;
+  pose.shoulderR = .067 * follow + .015 * drift * follow;
+  pose.shoulderL = -.019 * follow;
+  pose.elbowR = .139 * follow;
+  pose.armL = .057 * follow;
+  pose.wink = .95 * phaseEnvelope((p - .364) / .241, .33, .61);
+  pose.handW = follow;
+  Object.assign(pose, softFingers(.246 + .069 * drift, .073));
   pose.bodyZ = 0.05 * env;
   pose.centerX = 0.03 * env;
   pose.upperY = 0.03 * env;
@@ -1000,50 +1342,92 @@ export function sampleJumpMotion(progress) {
 }
 
 // ---------------------------------------------------------------------------
-// 摇摆舞步：重心左右倒替，抬起的膝盖跟着节拍屈伸，手臂一上一下
+// 摇摆舞步：重心左右倒替，双手叉腰，抬起的膝盖跟着节拍屈伸
 // 用相位包络把周期动作收在 0/1 两端，所以它和离散动作之间不会跳变。
 // ---------------------------------------------------------------------------
 
 export function sampleDanceMotion(progress) {
   const p = clamp01(progress);
+  const pose = bodyRestPose();
+  if (p <= 0 || p >= 1) return pose;
+
+  const w = phaseEnvelope(p, .12, .86);
+  const beat = (p - .027) * Math.PI * 7.2;
+  const pulse = Math.sin(beat);
+  const sway = pulse * (1.27 - .27 * pulse * pulse);
+  // 正半拍右脚支撑（模型 -X）。先移胯，跨过中线后才提起另一只脚。
+  const accent = .87 + .13 * Math.cos(beat * .5 - .71);
+  const shift = -.46 * sway * w * accent;
+  const shoulders = Math.sin(beat - .32);
+  const head = Math.sin(beat - .73);
+  const lowerY = -.058 * sway * w;
+  const liftL = Math.max(0, (pulse - .23) / .77) ** 2 * w * accent;
+  const liftR = Math.max(0, (-pulse - .23) / .77) ** 2 * w * accent;
+  const bend = (.115 + .122 * (1 - pulse * pulse)) * w;
+  const { upper, lower } = legRig;
+  const hipFor = angle => Math.atan2(lower * Math.sin(angle), upper + lower * Math.cos(angle));
+  const lean = -Math.asin(shift / (upper + lower * Math.cos(bend)));
+  // 腿的局部 X 方向和腰部转向一起变化。脚踝反向补偿，支撑脚不随胯摆走。
+  const swivel = .925 * lowerY / (upper + lower);
+  const kneeR = -bend - .54 * liftR, kneeL = -bend - .54 * liftL;
+  const legR = hipFor(-kneeR) - swivel + .084 * liftR;
+  const legL = hipFor(-kneeL) + swivel + .084 * liftL;
+  const plantedHip = hipFor(bend) - Math.sign(pulse) * swivel;
+  const side = Math.sin(beat + .38);
+  const arc = 2 * w * (1 - w);
+
+  return {
+    ...pose,
+    ground: w, centerX: shift, centerY: plantedCenterY(legR, kneeR, legL, kneeL),
+    // 1883 的膝和脚踝前后错开，除了腿长投影还要扣除这一段的升高。
+    floorAdjust: -.019 * Math.sin(plantedHip) + .236 * Math.sin(plantedHip - bend)
+      - (upper + lower) * (1 - Math.cos(lean)),
+    legR, legL, kneeR, kneeL, legRZ: lean, legLZ: lean,
+    footR: -legR - kneeR - .095 * liftR, footL: -legL - kneeL - .095 * liftL,
+    footRZ: -lean, footLZ: -lean,
+    lowerY, upperY: .142 * shoulders * w,
+    bodyX: .037 * Math.cos(beat * 2 - .2) * w,
+    bodyZ: .086 * shoulders * w,
+    headX: .045 * Math.cos(beat * 2 - .67) * w,
+    headY: -.135 * head * w, headZ: -.066 * head * w,
+    shoulderR: .058 * Math.max(0, side) ** 2 * w,
+    shoulderL: .058 * Math.max(0, -side) ** 2 * w,
+    handW: w, handDX: -arc, handDXL: arc,
+    handDY: .085 * shoulders * w, handDYL: -.085 * shoulders * w,
+    handDZ: -.075 * side * w, handDZL: .075 * side * w,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 左右张望：先看左边停一下、再看右边停一下，最后回正。
+// 只有头和肩在转——脚不动、重心不挪，桌面上不会出现"滑步"。
+// ---------------------------------------------------------------------------
+
+export function sampleLookAroundMotion(progress) {
+  const p = clamp01(progress);
   const rest = bodyRestPose();
   if (p <= 0 || p >= 1) return rest;
 
-  const w = phaseEnvelope(p, 0.12, 0.86);
-  const beat = p * Math.PI * 2 * 3.4;
-  const sway = Math.sin(beat);
-  const supportR = Math.max(0, sway);
-  const supportL = Math.max(0, -sway);
+  const yaw = smoothKeys(
+    [[0, 0], [0.16, 0.46], [0.34, 0.46], [0.5, -0.02], [0.66, -0.5], [0.84, -0.5], [1, 0]],
+    p
+  );
+  // 停住的时候不是死帧：留一点点微摆
+  const drift = Math.sin(p * Math.PI * 6) * 0.006 * phaseEnvelope(p, 0.3, 0.7);
 
-  const legR = (0.05 + 0.14 * supportL) * w;
-  const legL = (0.05 + 0.14 * supportR) * w;
-  const kneeR = -(0.12 + 0.34 * supportL) * w;
-  const kneeL = -(0.12 + 0.34 * supportR) * w;
-
-  const pose = {
-    ...rest,
-    centerX: sway * 0.12 * w,
-    bodyX: Math.sin(beat * 2) * 0.03 * w,
-    bodyZ: -sway * 0.1 * w,
-    headX: Math.sin(beat * 2 + 0.6) * 0.035 * w,
-    headY: sway * 0.1 * w,
-    headZ: -sway * 0.05 * w,
-    upperY: -sway * 0.12 * w,
-    lowerY: sway * 0.08 * w,
-    legR,
-    legL,
-    kneeR,
-    kneeL,
-    legRZ: -sway * 0.04 * w,
-    legLZ: -sway * 0.04 * w,
-    footR: (0.1 + 0.14 * supportL) * w,
-    footL: (0.1 + 0.14 * supportR) * w,
-    // 双手叉腰（手位交给 IK），胯部跟着节拍左右顶
-    handW: w,
-    handDY: 0.03 * Math.sin(beat * 2) * w,
-    handDZ: 0.02 * Math.sin(beat * 2 + 1) * w,
-  };
-  pose.centerY = plantedCenterY(legR, kneeR, legL, kneeL) + Math.abs(sway) * 0.05 * w;
+  const pose = { ...rest };
+  pose.headY = yaw + drift;
+  // 肩膀跟着转一点，否则看起来像头在脖子上打转
+  const follow = smoothKeys([[0,0],[.22,.46],[.36,.46],[.55,-.02],[.71,-.5],[.866,-.5],[1,0]], p);
+  pose.upperY = follow * .31;
+  pose.shoulderR = .071 * follow; pose.shoulderL = -.071 * follow;
+  pose.armR = .116 * follow; pose.armL = -.116 * follow;
+  pose.handW = phaseEnvelope(p, .2, .81);
+  Object.assign(pose, softFingers(.067 + .206 * follow, .067 - .206 * follow));
+  pose.eyeClose = phaseEnvelope((p - .438) / .112, .38, .5);
+  pose.headZ = -Math.abs(yaw) * 0.05;
+  pose.headX = Math.abs(yaw) * 0.04 + drift * 0.5;
+  pose.bodyZ = yaw * 0.04;
   return pose;
 }
 

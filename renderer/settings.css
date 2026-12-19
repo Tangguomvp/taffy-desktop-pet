@@ -46,6 +46,54 @@ section h2 {
   font-size: 14px;
 }
 
+.visitPrefs select {
+  min-width:123px; cursor:pointer;
+  color:#7a3d38; border:1px solid #d9aa82; border-radius:6px;
+  padding:4px 8px; font:inherit; font-size:13px; background:#fffaf4;
+}
+#visitTry { margin:9px 0 0; }
+#playOptions [hidden] { display:none; }
+#visitTry button { flex:1; padding:6px 4px; border-radius:8px; background:#b54468; white-space:nowrap; }
+#visitTry button:hover { background:#963752; }
+#playOptions { scroll-margin-top:16px; outline:0; }
+#playOptions h2 { margin:0; font-size:17px; }
+#playOptions > .row:first-child { margin-bottom:6px; }
+#playJump, #play, #tryRubEyes {
+  background:#ffe3de; color:#933a55; text-decoration:none; padding:6px 11px;
+  border:1px solid #f0bcbc; border-radius:9px; font:600 13px "Microsoft YaHei UI"; cursor:pointer;
+}
+#playJump { float:right; margin-top:6px; }
+#tryRubEyes { padding:3px 9px; font-size:12px; }
+#play:hover, #playJump:hover, #tryRubEyes:hover { background:#ffd5d9; }
+#gamePreferences { min-width:0; padding:0; margin:5px 0 0; border:0; }
+#gamePreferences legend, #gameCount { font-size:12px; color:#966453; padding:0; }
+#gameToggles { display:grid; margin:6px 0 9px; gap:6px; }
+#gameToggles label {
+  display:flex; align-items:center; font-size:13px; font-weight:600; gap:10px;
+  padding:4px 9px; border:1px solid #edd6c7; border-radius:10px; background:#fffdfa;
+}
+#gameToggles label:has(:checked) { background:#fff0ec; border-color:#f3c8c0; }
+#gameToggles svg { width:34px; height:29px; }
+#gameToggles label:not(:has(:checked)) svg { filter:grayscale(.8); }
+#gameCount { margin-left:6px; }
+#playOptions input[role=switch] {
+  appearance:none; margin:0 0 0 auto; width:34px; height:20px; border-radius:20px;
+  background:#cdbeb7; cursor:pointer; padding:3px;
+}
+#playOptions input[role=switch]::before {
+  content:""; background:white; display:block; width:14px; height:14px; border-radius:50%;
+  box-shadow:0 1px 3px #4a191946;
+}
+#playOptions input[role=switch]:checked { background:#c84e71; }
+#playOptions input[role=switch]:checked::before { transform:translateX(14px); }
+#playOptions :is(label,button,input) { cursor:pointer; }
+#levels { display:flex; padding:3px; background:#f4dfd1; border-radius:10px; }
+#levels button { font:inherit; font-size:13px; color:#784846; background:none; border:0; border-radius:8px; padding:5px 11px; }
+#levels button[aria-pressed=true] { color:#922d50; background:#fff; font-weight:700; box-shadow:0 2px 5px #67413b20; }
+#playOptions .hint { color:#865d48; }
+#gameHint:empty { display:none; }
+.visitPrefs { border-top:1px dashed #dfb892; margin-top:12px; padding-top:10px; }
+
 .sizes-row {
   align-items: flex-start;
   margin-top: 10px;
@@ -118,6 +166,21 @@ section h2 {
   background: #f3d3c0;
 }
 
+.build { margin-left: 8px; opacity: 0.55; font-size: 11px; }
+.slider-row { gap: 10px; }
+.slider-row input[type="range"] { flex: 1; }
+.slider-row b { min-width: 42px; text-align: right; font-weight: 600; opacity: 0.85; }
+.code {
+  display: block;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.28);
+  color: #f2e6e9;
+}
 .sizes button.active {
   font-weight: 700;
 }

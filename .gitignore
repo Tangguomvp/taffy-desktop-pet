@@ -26,3 +26,13 @@ __pycache__/
 # OS
 Thumbs.db
 .DS_Store
+
+# Local voice clips, settings and work files
+assets/voice/
+_backup*/
+tools/qa-outfits/
+tools/_tmp*/
+.env
+.env.*
+pet-settings.json
+agent.json

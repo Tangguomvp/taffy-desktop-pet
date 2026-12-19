@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html><head><meta charset="UTF-8" />
+<script type="importmap">
+{ "imports": { "three": "../node_modules/three/build/three.module.js", "three/addons/": "./vendor/jsm/" } }
+</script>
+</head><body>
+<script type="module">
+import * as THREE from "three";
+import { MMDLoader } from "three/addons/loaders/MMDLoader.js";
+import { checkRig } from "./arm-ik.mjs";
+import { BASE_MORPH_GROUPS, morphRigReport } from "./morph-rig.mjs";
+import { materialInfo, materialReport, textureReport, texturesSettled, trackLoadErrors } from "./texture-rig.mjs";
+
+// ?pmx=../models/pmx/maid/taffy.pmx（相对 renderer/）
+const src = new URLSearchParams(location.search).get("pmx") || "../models/taffy1883/taffy.pmx";
+
+try {
+  const url = new URL(src, import.meta.url).href;
+  const manager = new THREE.LoadingManager();
+  const loadErrors = trackLoadErrors(manager);
+  const mesh = await new Promise((res, rej) => new MMDLoader(manager).load(url, res, undefined, rej));
+  const names = mesh.skeleton.bones.map((b) => b.name);
+  const morphs = Object.keys(mesh.morphTargetDictionary || {});
+  const materials = (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).filter(Boolean);
+  // 贴图是异步解出来的，等到齐再判（最多等 20 秒）
+  const startedAt = performance.now();
+  while (!texturesSettled(materials) && performance.now() - startedAt < 20000) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  const infos = materials.map(materialInfo);
+  const textures = textureReport(infos);
+  const materialParams = materialReport(infos);
+  window.__rig = {
+    ok: true,
+    src,
+    count: names.length,
+    names,
+    morphs,
+    // 只查基础 morph：情绪表（EMOTIONS）在 pet.js 里，探针页拿不到
+    morphReport: morphRigReport(BASE_MORPH_GROUPS, morphs),
+    textures,
+    materialParams,
+    materialSample: materials.slice(0, 3).map((m) => ({
+      name: m.name,
+      hasMap: Boolean(m.map),
+      imageType: m.map && m.map.image ? m.map.image.constructor.name : null,
+      sourceType: m.map && m.map.source && m.map.source.data ? m.map.source.data.constructor.name : null,
+      src: (m.map && m.map.image && m.map.image.src) || null,
+    })),
+    loadErrors: loadErrors.report(),
+    report: checkRig(names),
+  };
+  document.title = "rig-ready";
+} catch (error) {
+  window.__rig = { ok: false, src, error: String(error && (error.stack || error.message)) };
+  document.title = "rig-error";
+}
+</script>
+</body></html>

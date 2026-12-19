@@ -10,4 +10,16 @@ function advanceWithinWorkArea(bounds, area, direction, distance) {
   return { x, movedX: x - bounds.x, direction: hitEdge ? -dir : dir, hitEdge, distToEdge };
 }
 
-module.exports = { advanceWithinWorkArea };
+// 只取出发时鼠标的横坐标，停在手边。跨屏、已经在身边或用户特意摆在屏幕外时原地撒娇。
+function approachDistance(bounds, area, point) {
+  const x = bounds.x, w = bounds.width, right = area.x + area.width;
+  if (!point || x < area.x || x + w > right ||
+      point.x < area.x || point.x >= right || point.y < area.y || point.y >= area.y + area.height) return 0;
+  const dx = point.x - (x + w / 2);
+  const gap = Math.max(66, w * 0.45);
+  const room = dx < 0 ? x - area.x : right - (x + w);
+  const distance = Math.min(Math.abs(dx) - gap, room, w * 2.5);
+  return distance < 30 ? 0 : Math.sign(dx) * Math.floor(distance);
+}
+
+module.exports = { advanceWithinWorkArea, approachDistance };

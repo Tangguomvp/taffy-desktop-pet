@@ -1,12 +1,16 @@
 import * as THREE from "three";
+import { SAVE_KEY, announceWish, createStrokeTracker, interact, parseSave, reaction, readSave } from "./play-state.mjs";
+import { pop } from "./play-fx.mjs";
+import { kissChance, stride, thanks } from "./affection.mjs";
+import { playOptions } from "./play-options.mjs";
+import { createVisits } from "./visit-controller.mjs";
 import { MMDLoader } from "three/addons/loaders/MMDLoader.js";
 import {
   canStartAction,
   facingYawForDirection,
-  pickByAliasPriority,
-  sampleIdleMotion,
+  sampleRestMotion,
   sampleSpinMotion,
-  sampleStompMotion,
+  spinDuration,
   sampleWalkMotion,
   setLegRig,
 } from "./motion.mjs";
@@ -14,15 +18,41 @@ import {
   ACTIONS,
   BODY_REST,
   GESTURE_REST,
+  IDLE_MOTION_IDS,
   actionById,
   bodyDuration,
-  bodyHands,
   bodyMotion,
+  createIdlePicker,
   gestureDuration,
   gestureMotion as sampleGestureMotion,
+  gestureControlsArms,
+  idleMotion,
+  idleMotionDuration,
+  idleMotionEmotion,
+  idleMotionGesture,
 } from "./actions.mjs";
-import { resolveGesture, resolveHands } from "./arm-ik.mjs";
-import { parseChatReply } from "./chat-format.mjs";
+import { checkRig } from "./arm-ik.mjs";
+import { applyMotionPose, sampleStompPose } from "./pose.mjs";
+import { EMOTIONS, EMOTION_POSE } from "./expressions.mjs";
+import { heartExpression } from "./heart-gestures.mjs";
+import { hugInviteTime, hugReply } from "./hug-reply.mjs";
+import { BASE_PMX, BUILTIN_OUTFITS, clothMaterials, createWardrobe } from "./wardrobe.mjs";
+import { loadModel, loadTexture, prepareHands } from "./model-loader.mjs";
+import { agentReaction } from "./agent-status.mjs";
+import { planTap } from "./tap-plan.mjs";
+import { CHAT_ACTIONS, parseChatReply } from "./chat-format.mjs";
+import { BASE_MORPH_GROUPS, emotionMorphGroups, morphRigReport } from "./morph-rig.mjs";
+import {
+  materialInfo,
+  materialReport,
+  textureReport,
+  texturesSettled,
+  trackLoadErrors,
+} from "./texture-rig.mjs";
+import { addMotion, createActionFade, scaleMotion } from "./fade.mjs";
+import { createSecondaryRig } from "./secondary.mjs";
+import { createEyeRub, eyeCloseAmount, stepSleep } from "./sleep.mjs";
+import { configureSound, playCue, playSound, preloadSounds, stopAllSounds } from "./sound.mjs";
 
 const LINES = [
   { text: "关注塔菲谢谢喵。", emotion: "happy" },
@@ -59,56 +89,6 @@ const LINES = [
 
 const CREDIT = "模型所属 永雏塔菲\n建模 Francesca\n绑定/表情 客官IIIII\n仅供个人自用喵";
 
-const EMOTIONS = {
-  idle:      { morphs: { "にこり": 0.28 } },
-  smile:     { morphs: { "にこり": 0.78 } },
-  happy:     { morphs: { "笑い": 0.95, "にこり": 0.2 } },
-  wink:      { morphs: { "ウィンク": 1 } },
-  blush:     { morphs: { "照れ": 0.88, "にこり": 0.48 } },
-  surprised: { morphs: { "びっくり": 1 } },
-  angry:     { morphs: { "怒り": 0.96, "▲": 0.38 } },
-  sad:       { morphs: { "困る": 0.92, "涙": 0.48 } },
-  love:      { morphs: { "はぁと": 1, "照れ": 0.32, "にこり": 0.28 } },
-  star:      { morphs: { "星目": 1, "にこり": 0.32 } },
-  tease:     { morphs: { "てへぺろ": 1 } },
-  sleepy:    { morphs: { "はぅ": 0.86 } },
-  shock:     { morphs: { "がーん": 1 } },
-  smug:      { morphs: { "にやり": 0.94 } },
-  cry:       { morphs: { "涙": 0.88, "困る": 0.72, "Cry": 0.55 } },
-  money:     { morphs: { "Money": 1, "にやり": 0.22 } },
-  ciya:      { morphs: { "CiYa": 1, "にこり": 0.28 } },
-  hachu:     { morphs: { "はちゅ目": 1 } },
-  perro:     { morphs: { "ぺろっ": 1 } },
-  glasses:   { morphs: { "メガネ": 1, "にこり": 0.4 } },
-  omega:     { morphs: { "ω": 0.92, "にこり": 0.28 } },
-  think:     { morphs: { "真面目": 0.62, "困る": 0.28 } },
-};
-
-const EMOTION_POSE = {
-  idle: {},
-  smile: { bounce: 0.25 },
-  happy: { bounce: 1, armR: 0.45, armL: 0.45 },
-  wink: { headZ: -0.07 },
-  blush: { headY: 0.1, headX: 0.07, armR: 0.15, armL: 0.15 },
-  surprised: { headX: -0.14, bounce: 0.55, armR: 0.85, armL: 0.85 },
-  angry: { headZ: 0.14, headX: 0.05, upperX: 0.05, armR: 0.3, armL: 0.3, elbow: 0.55 },
-  sad: { headX: 0.22, headY: -0.07 },
-  love: { bounce: 0.85, headZ: -0.04, armR: 0.32, armL: 0.32 },
-  star: { bounce: 0.45, armR: 0.35, armL: 0.35 },
-  tease: { headZ: 0.1, bounce: 0.4, armR: 0.18, armL: 0.18 },
-  sleepy: { headX: 0.3, headZ: 0.1 },
-  shock: { headX: -0.1, upperX: -0.06, armR: 0.7, armL: 0.7, elbow: 0.28 },
-  smug: { headZ: -0.08, armR: 0.22, armL: 0.22 },
-  cry: { headX: 0.16, armR: 0.3, armL: 0.3 },
-  money: { headZ: 0.08, bounce: 0.3 },
-  ciya: { bounce: 0.45, armR: 0.28, armL: 0.28 },
-  hachu: { bounce: 0.35, armR: 0.5, armL: 0.5 },
-  perro: { headZ: 0.08 },
-  glasses: { headX: 0.04 },
-  omega: { bounce: 0.25, armR: 0.32, armL: 0.32 },
-  think: { headX: 0.08, headY: 0.06, armR: 0.4, armL: 0.4, elbow: 0.6 },
-};
-
 const EMOTION_ALIAS = {
   happy: "happy", smile: "smile", laugh: "happy", joy: "happy",
   wink: "wink", blush: "blush", shy: "blush",
@@ -130,20 +110,7 @@ const MOUTH_HOLD = new Set(["tease", "perro", "smug", "omega", "angry", "ciya"])
 const VISEMES = ["あ", "い", "う", "え", "お"];
 const MICRO_POOL = ["wink", "blush", "hachu", "star", "smile", "omega", "ciya", "perro", "tease", "glasses"];
 
-const BUILTIN_OUTFITS = [
-  { id: "1883", name: "1883 藏青", file: null, emotion: "happy", line: "王牌发明家套装，经典永雏喵！" },
-  { id: "green", name: "四叶草绿", file: "outfits/green.png", emotion: "happy", line: "四叶草配色，幸运加一百分喵！" },
-  { id: "sky", name: "晴空蓝", file: "outfits/sky.png", emotion: "smile", line: "晴空蓝发明家，今天去兜风喵！" },
-  { id: "mist", name: "雾蓝", file: "outfits/mist.png", emotion: "wink", line: "雾蓝套装，神秘发明家上线喵。" },
-  { id: "white", name: "纯白礼服", file: "outfits/white.png", emotion: "blush", line: "纯白礼服，塔菲也会认真打扮喵。" },
-  { id: "nurse", name: "JK 水手服", pmx: "nurse", emotion: "smile", line: "保健委员水手服，短裙不要盯着看喵！" },
-  { id: "outing", name: "JSK 郊游裙", pmx: "outing", emotion: "love", line: "洛丽塔背带裙，今天去野餐喵！" },
-  { id: "maid", name: "洛丽塔女仆", pmx: "maid", emotion: "wink", line: "蓬裙女仆来上工，红茶还是布丁喵？" },
-  { id: "xmas", name: "洛丽塔圣诞", pmx: "xmas", emotion: "star", line: "圣诞蓬裙限定，有礼物给雏草姬喵。" },
-];
 let OUTFITS = BUILTIN_OUTFITS.slice();
-const TEX_BASE = new URL("../models/taffy1883/tex/", import.meta.url).href;
-const BASE_PMX = new URL("../models/taffy1883/taffy.pmx", import.meta.url).href;
 const SPIN_LINES = [
   "转圈圈喵～",
   "发明家陀螺模式启动喵！",
@@ -163,8 +130,11 @@ const SYSTEM_PROMPT = `你是永雏塔菲（Taffy），一位来自1885年的天
 第三行起：台词
 EMOTION 只能选一个：happy,smile,wink,blush,surprised,angry,sad,love,star,tease,sleepy,shock,smug,cry,money,ciya,hachu,perro,glasses,omega,idle
 根据内容和心情选最贴切的表情。被夸奖用 happy/love/blush，被欺负用 angry/sad，深夜用 sleepy，开玩笑用 tease/smug，吃惊用 surprised/shock。
-ACTION 只能选一个：nod,shake,tilt,none
-点头答应/表示肯定用 nod；拒绝、不情愿、被逗的时候用 shake；疑惑、卖萌、没听清的时候用 tilt；其它情况写 none。
+只在台词合适时选一个动作，其他情况用 none。可选 ${CHAT_ACTIONS.join(",")},none。
+点头答应用 nod，摇头拒绝用 shake，歪头卖萌用 tilt，庆祝成功用 highFive，想到点子用 eureka，送祝福用 offer，不知所措用 puzzled，礼貌致谢用 curtsy。
+撒娇学猫咪用 kittenPaws，拉钩约定用 pinkyPromise，双手闪闪用 twinkle。
+双手在胸前比心用 doubleHeart，脸旁单手比小心心用 singleHeart。比心时请用 smile，眨眼由动作控制。
+飞吻用 blowKiss，想要抱抱用 askHug，犯困揉眼睛用 rubEyes。配合 smile，让动作控制眼神和嘴型。
 例：
 EMOTION:happy
 ACTION:nod
@@ -252,7 +222,9 @@ try {
     alpha: true,
     antialias: true,
     premultipliedAlpha: true,
-    preserveDrawingBuffer: true,
+    // 不再保留 drawingBuffer：透明窗口的命中检测改走小尺寸 mask 缓冲，
+    // 省掉每帧一次的全画面回读/拷贝（桌宠常驻，这一项最费电）
+    preserveDrawingBuffer: false,
   });
 } catch (err) {
   console.error("WebGL init failed", err);
@@ -260,6 +232,22 @@ try {
   throw err;
 }
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+
+// 显卡驱动重置 / 远程桌面切换会丢 WebGL 上下文。丢一次小菲就变透明窗口，
+// 与其静默卡死，不如提示一句后整页重载（节流 60s，避免驱动反复丢上下文时无限刷新）
+renderer.domElement.addEventListener("webglcontextlost", (event) => {
+  event.preventDefault();
+  try {
+    const last = Number(sessionStorage.getItem("taffy-gl-lost-at") || 0);
+    if (Date.now() - last > 60000) {
+      sessionStorage.setItem("taffy-gl-lost-at", String(Date.now()));
+      setTimeout(() => location.reload(), 2500);
+    }
+  } catch {}
+});
+renderer.domElement.addEventListener("webglcontextrestored", () => {
+  try { location.reload(); } catch {}
+});
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.autoClear = false;
@@ -269,13 +257,26 @@ const CHROMA = new THREE.Color(0x00ff01);
 const colorTarget = new THREE.WebGLRenderTarget(1, 1, {
   minFilter: THREE.LinearFilter,
   magFilter: THREE.LinearFilter,
+  // 离屏渲染没有默认的 MSAA，边缘会锯齿；开 4x 多采样后头发/裙边才顺滑
+  samples: 4,
 });
 colorTarget.texture.colorSpace = THREE.SRGBColorSpace;
+
+// 命中检测用的小 mask：每帧把抠像结果多画一遍到 256²，pointermove 时只读这里
+const MASK_SIZE = 256;
+const maskTarget = new THREE.WebGLRenderTarget(MASK_SIZE, MASK_SIZE, {
+  minFilter: THREE.NearestFilter,
+  magFilter: THREE.NearestFilter,
+  depthBuffer: false,
+  stencilBuffer: false,
+});
 
 const quadScene = new THREE.Scene();
 const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const keyMat = new THREE.ShaderMaterial({
   transparent: true,
+  // 片元已经乘过 alpha（预乘），混合也要按预乘来，否则半透明边缘会被再压暗一圈
+  premultipliedAlpha: true,
   depthTest: false,
   uniforms: {
     tDiffuse: { value: colorTarget.texture },
@@ -293,11 +294,14 @@ const keyMat = new THREE.ShaderMaterial({
     uniform vec3 chroma;
     varying vec2 vUv;
     void main() {
-      vec4 c = texture2D(tDiffuse, vUv);
-      float d = distance(c.rgb, chroma);
-      float a = smoothstep(0.10, 0.20, d);
-      if (a < 0.03) discard;
-      gl_FragColor = vec4(c.rgb * a, a);
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      // 绿幕占比：MSAA 之后边缘像素是「角色 + 绿幕」的混合，靠绿色分量估算覆盖率
+      float key = c.g - max(c.r, c.b);
+      float a = 1.0 - smoothstep(0.10, 0.52, key);
+      if (a < 0.02) discard;
+      // 用已知的绿幕颜色把混进去的绿反解掉，边缘就不会留绿边
+      vec3 f = clamp((c - (1.0 - a) * chroma) / max(a, 0.08), 0.0, 1.0);
+      gl_FragColor = vec4(f * a, a);
     }
   `,
 });
@@ -324,6 +328,16 @@ rim.position.set(8, 10, -8);
 scene.add(rim);
 
 let mesh = null;
+let secondaryRig = null;
+// 绑定模型时算出来的自检结果：骨架（核心骨 + 手部骨）+ 表情 morph
+let rigReport = {
+  ok: true,
+  core: null,
+  hand: null,
+  morph: null,
+  problems: [],
+  warnings: [],
+};
 let morphIndex = {};
 let clock = new THREE.Clock();
 let talkingUntil = 0;
@@ -333,19 +347,27 @@ let lastLine = -1;
 let dragging = false;
 let dragMoved = false;
 let lastScreen = null;
+let pressPoint = null;
+
+// 缓慢拖动时单帧位移很小，快速拖动又可能在松手前没有收到移动事件。
+// 以按下位置为准，窗口跟随鼠标移动时仍能通过屏幕坐标判断。
+function movedFromPress(event) {
+  if (!pressPoint) return false;
+  return Math.hypot(event.screenX - pressPoint.screenX, event.screenY - pressPoint.screenY) > 3 ||
+    Math.hypot(event.clientX - pressPoint.clientX, event.clientY - pressPoint.clientY) > 3;
+}
 let menuOpen = false;
 let actionMenuOpen = false;
 let outfitMenuOpen = false;
 let outfitIndex = 0;
+let wardrobe = null;
 let outfitToken = 0;
-let clothMats = [];
-let originalClothMap = null;
-let baseClothMap = null;
-const outfitCache = new Map();
-const meshCache = new Map();
+let pendingOutfit = null;
 let currentPmxKey = "1883";
 let petStarted = false;
 const loadManager = new THREE.LoadingManager();
+// 贴图请求失败的 URL：和材质自检配合，抓"白模"这种不报错的问题
+const textureLoadErrors = trackLoadErrors(loadManager);
 loadManager.onProgress = (url, loaded, total) => {
   if (total <= 0) return;
   setLoaderProgress(loaded / total);
@@ -356,8 +378,11 @@ loadManager.onLoad = () => {
   setLoaderStatus("马上就好喵！");
   if (petStarted || !mesh) return;
   petStarted = true;
+  wardrobe = createWardrobe({ base: mesh, loadModel, loadTexture, bind: bindMesh });
+  restoreOutfit();
   hideLoader();
   lastInteract = performance.now();
+  visits.arm(lastInteract);
   scheduleAutoWalk(lastInteract);
   nextMicro = performance.now() / 1000 + 10 + Math.random() * 6;
   speak("关注塔菲谢谢喵。", "happy", 2600);
@@ -370,6 +395,10 @@ let hoverGestured = false;
 let lastPointer = { nx: 0, ny: 0, inside: false };
 let look = { y: 0, x: 0 };
 let nextMicro = 12;
+// 随机小表情一共跑过几次（只给 QA 判断"睡着时它有没有偷偷跑起来"）
+let microCount = 0;
+// 这一帧真正用在姿态上的待机/睡意通道（只给 QA 断言"曲线真的混进去了"）
+let lastRest = { breath: 0, headX: 0, centerY: 0 };
 let lastInteract = 0;
 let morphDesired = {};
 let morphCurrent = {};
@@ -379,9 +408,26 @@ let lastTap = 0;
 let pokeStreak = 0;
 let lastPokeAt = 0;
 let spin = { playing: false, start: 0, duration: 0, from: 0, delta: 0, yaw: 0 };
-let gesture = { name: "", start: 0, duration: 0 };
+// 转圈期间和刚转完这段时间，把头发跟随压住：快速自转会让弹簧被拉满，
+// 停下来那一下甩得又大又硬，反而是全片最不自然的地方
+let spinDriveUntil = 0;
+let gesture = { name: "", start: 0, duration: 0, reply: null, inviting: false };
+
+function currentGesture(progress) {
+  const elapsed = progress * gesture.duration;
+  if (gesture.reply) return gesture.reply.sample(elapsed);
+  if (gesture.inviting) progress = hugInviteTime(elapsed) / gestureDuration("askHug");
+  return sampleGestureMotion(gesture.name, progress);
+}
 let stomp = { playing: false, start: 0, duration: 1000 };
 let bodyAct = { name: "", start: 0, duration: 0 };
+// 待机微动作（不进菜单）：空闲时随机播一小段，只叠在待机上，不参与动作互斥
+let idleAct = { name: "", start: 0, duration: 0 };
+const pickIdleMotion = createIdlePicker();
+let nextIdleAt = 0;
+// 动作被打断时的淡出（见 ./fade.mjs）。所有离散动作曲线在 p=0/p=1 都归零，所以
+// "自然播完"本来不跳；但中途被点新动作打断时旧动作会直接归零，那一帧就是硬切。
+const actionFade = createActionFade();
 let walker = {
   active: false,
   manual: false,
@@ -394,6 +440,9 @@ let walker = {
   nextAutoAt: Infinity,
   lastStepAt: 0,
   stepPending: false,
+  stepError: 0,
+  brisk: false,
+  generation: 0,
   distToEdge: Infinity,
   glanceY: 0,
 };
@@ -409,6 +458,73 @@ function readWalkMode() {
 }
 
 let walkModeEnabled = readWalkMode();
+
+// 打瞌睡 / 睡觉：stage 由 idleMs 决定，blend 是它作用在姿态上的权重
+let sleep = { stage: "awake", blend: 0, forceIdleMs: null };
+const eyeRub = createEyeRub();
+let companion = playOptions();
+
+// 构建戳：用来判断"你跑的是不是最新代码"。改动作/声音逻辑时一起改，
+// npm run doctor 会把它打出来。
+const BUILD_STAMP = "cling-hug-kiss";
+
+// 显示与声音（由主进程的设置驱动）
+let appearance = {
+  scale: 1,
+  opacity: 1,
+  soundVolume: 0.7,
+  soundMuted: false,
+  soundVoice: true,
+  gaze: true,
+};
+// 全局光标方向：主进程 90ms 轮询一次送来，没在悬停时当视线目标
+let gaze = { nx: 0, ny: 0 };
+// AI 代理状态去重：同一状态重复上报只更新气泡，不重复播动作
+let lastAgentState = "";
+
+function applyAppearance(settings) {
+  if (!settings) return;
+  companion = playOptions({ ...companion, ...settings });
+  visits.configure(settings.visitMode, performance.now(), companion.visitPace, companion);
+  if (Number.isFinite(settings.scale)) appearance.scale = settings.scale;
+  if (Number.isFinite(settings.opacity)) appearance.opacity = settings.opacity;
+  if (Number.isFinite(settings.soundVolume)) appearance.soundVolume = settings.soundVolume;
+  if (typeof settings.soundMuted === "boolean") appearance.soundMuted = settings.soundMuted;
+  if (typeof settings.soundVoice === "boolean") appearance.soundVoice = settings.soundVoice;
+  if (typeof settings.gaze === "boolean") appearance.gaze = settings.gaze;
+  if (stage) stage.style.opacity = String(appearance.opacity);
+  configureSound({
+    volume: appearance.soundVolume,
+    muted: appearance.soundMuted,
+    voice: appearance.soundVoice,
+  });
+}
+
+// AI 编程代理状态：由主进程的本地接口驱动（见 docs/COMPANION.md）
+function handleAgentStatus(state, text) {
+  const reaction = agentReaction(state);
+  if (!reaction) {
+    console.info("taffy: 收到未知的 AI 状态 " + JSON.stringify(state));
+    return;
+  }
+  if (reaction.state === lastAgentState) return;
+  lastAgentState = reaction.state;
+  // AI 状态是"有事发生了"：睡着的时候要醒过来办事，不能闭着眼睛挥手
+  noteInteraction(performance.now());
+  // 先跑动作、后设表情：runAction 会用动作自带的表情覆盖当前表情，
+  // 顺序反了的话"出错应该生气"会被摇头自带的 tease 顶掉。
+  if (reaction.action) {
+    const now = actionState();
+    const busy = now.gesture || now.action || now.spin || now.stomp || now.walk;
+    if (!busy) runAction(reaction.action);
+  }
+  if (EMOTIONS[reaction.emotion]) setEmotion(reaction.emotion, 4200, 0.9, false);
+  else console.warn("taffy: AI 状态映射的表情不存在 " + reaction.emotion);
+  const line = String(text || "").trim() || reaction.line;
+  if (line) showBubble(line, 3000);
+  const cue = reaction.state === "done" ? "done" : reaction.state === "error" ? "error" : "tap";
+  playCue(cue, 0.6);
+}
 
 function walkModeLabel() {
   return walkModeEnabled ? "待机散步：开" : "待机散步：关";
@@ -431,7 +547,7 @@ function setWalkMode(enabled, announce = true, persist = true) {
     window.pet.setSettings({ walkMode: walkModeEnabled }).catch(() => {});
   }
   if (!walkModeEnabled) {
-    if (walker.active && !walker.manual) stopWalking(false);
+    if (walker.active && !walker.manual && !walker.brisk) stopWalking(false);
     walker.nextAutoAt = Infinity;
     if (announce) speak("待机散步关掉了喵，塔菲先待着。", "smile", 2600);
     return walkModeEnabled;
@@ -450,6 +566,8 @@ function scheduleAutoWalk(now = performance.now()) {
 }
 
 function stopWalking(reschedule = true) {
+  walker.generation++;
+  walker.stepPending = false;
   if (wallBumpRestart) {
     clearTimeout(wallBumpRestart);
     wallBumpRestart = null;
@@ -461,12 +579,59 @@ function stopWalking(reschedule = true) {
   if (reschedule) scheduleAutoWalk();
 }
 
+// 曲线输出 + 被打断动作的残影。没有残影时原样返回，不产生多余对象。
+function withFade(motion, slot) {
+  const residual = actionFade.get(slot);
+  if (!residual) return motion;
+  return addMotion(motion, scaleMotion(residual.motion, residual.weight));
+}
+
+// 把手势 / 身体动作按当前进度采一帧冻住，交给 actionFade 淡出。
+// spec 记下"这是哪个动作"：淡出期间手臂 IK 还要靠它解手位，否则手会在打断那一帧弹回 base。
+function captureInterruptedActions(now = performance.now()) {
+  if (gesture.name && now < gesture.start + gesture.duration) {
+    const u = Math.max(0, Math.min(1, (now - gesture.start) / Math.max(1, gesture.duration)));
+    const m = currentGesture(u);
+    // 手还没抬起来（或已经收回）就没有淡出的必要
+    if (m && (m.weight || 0) > 0.002) {
+      actionFade.capture("gesture", m, { kind: "gesture", name: gesture.name, progress: u });
+    }
+  }
+  if (bodyAct.name && now < bodyAct.start + bodyAct.duration) {
+    const u = Math.max(0, Math.min(1, (now - bodyAct.start) / Math.max(1, bodyAct.duration)));
+    const m = bodyMotion(bodyAct.name, u);
+    if (m) actionFade.capture("body", m, { kind: "body", name: bodyAct.name });
+  }
+  if (!bodyAct.name && idleAct.name && now < idleAct.start + idleAct.duration) {
+    const u = Math.max(0, Math.min(1, (now - idleAct.start) / Math.max(1, idleAct.duration)));
+    const m = idleMotion(idleAct.name, u);
+    if (m) actionFade.capture("body", m, { kind: "body", name: idleAct.name });
+  }
+  if (stomp.playing && now < stomp.start + stomp.duration) {
+    const u = Math.max(0, Math.min(1, (now - stomp.start) / Math.max(1, stomp.duration)));
+    actionFade.capture("stomp", sampleStompPose(u));
+  }
+  if (spin.playing) {
+    const u = Math.max(0, Math.min(1, (now - spin.start) / Math.max(1, spin.duration)));
+    // turns 不冻结：转圈的朝向由 updateSpin 的 yaw 自己衰减收回，这里只管躯干和手臂
+    actionFade.capture("spin", { ...sampleSpinMotion(u), turns: 0 });
+  }
+}
+
 function clearDiscreteActions() {
+  // 动作被打断时，它的声音也要跟着断——否则会出现"动作停了、台词还在念"
+  stopAllSounds();
+  // 必须先冻结再清零：顺序反了就又会跳变
+  captureInterruptedActions();
   gesture.name = "";
+  gesture.reply = null;
+  gesture.inviting = false;
   bodyAct.name = "";
+  idleAct.name = "";
   stomp.playing = false;
   spin.playing = false;
-  // 转圈被中途打断时保留当前朝向，让它自己转回来，不要瞬间弹正
+  // 只沿最近的方向归位，打断第二圈时不会再倒转一整圈。
+  spin.yaw = Math.atan2(Math.sin(spin.yaw), Math.cos(spin.yaw));
 }
 
 function stopAllActions() {
@@ -481,8 +646,12 @@ function restartHoverHold(now = performance.now()) {
   hoverSince = hoverSolid ? now : 0;
 }
 
-function noteInteraction(now = performance.now()) {
+function noteInteraction(now = performance.now(), keepWish = false) {
+  if (!keepWish && visits.current) visits.cancel(now);
+  visits.arm(now);
   lastInteract = now;
+  // 用户刚互动过，别马上又开始自己动
+  nextIdleAt = now + 9000 + Math.random() * 9000;
   stopWalking(false);
   scheduleAutoWalk(now);
   restartHoverHold(now);
@@ -505,6 +674,9 @@ function startWalking({ manual = false } = {}) {
   if (manual) clearDiscreteActions();
   if (!canStartAction(actionState(now), "walk")) return false;
   walker.active = true;
+  walker.generation++;
+  walker.stepError = 0;
+  walker.brisk = false;
   walker.manual = Boolean(manual);
   walker.startedAt = now;
   // 步频放慢后单位时间走得更短，自动散步的时间相应拉长
@@ -524,6 +696,7 @@ function startStomp() {
   if (!canStartAction(actionState(now), "stomp")) return false;
   stomp.playing = true;
   stomp.start = now;
+  playCue("stomp", 0.9);
   setEmotion("angry", stomp.duration + 350, 1, false);
   showBubble("哼！再摸塔菲就跺脚了喵！", 2200);
   scheduleAutoWalk(now);
@@ -588,13 +761,13 @@ function startSpin(turns = 1, duration) {
   const mod = wrapYaw(current);
   const remain = mod < 0.03 ? n * TWO_PI : TWO_PI - mod + (n - 1) * TWO_PI;
   spin.playing = true;
+  playSound("swoosh", 0.7);
   spin.from = current;
   spin.delta = remain;
   spin.start = now;
-  spin.duration = duration || 980 + (remain / TWO_PI) * 460;
+  spin.duration = duration || 1000 * spinDuration(remain / TWO_PI);
   lastInteract = now;
-  const faces = ["happy", "star", "wink", "love", "ciya"];
-  setEmotion(faces[Math.floor(Math.random() * faces.length)], spin.duration + 350, 1, true);
+  setEmotion(actionById("spin").emotion, spin.duration + 250, 1, true);
   const line = SPIN_LINES[Math.floor(Math.random() * SPIN_LINES.length)];
   showBubble(line, Math.min(spin.duration + 500, 2800));
   restartHoverHold(now);
@@ -604,26 +777,59 @@ function startSpin(turns = 1, duration) {
 // 手势目标点、IK 与动作清单见 ./actions.mjs 与 ./arm-ik.mjs（三处渲染共用）
 
 
+function acceptHug(now) {
+  if (gesture.name !== "askHug" || now >= gesture.start + gesture.duration) return false;
+  if (gesture.reply) return true; // 连点不会二次结算，也不会提前结束这趟来访
+  const wish = gesture.inviting ? visits.asking() : null;
+  const elapsed = wish ? hugInviteTime(now - gesture.start) : now - gesture.start;
+  const reply = hugReply(elapsed);
+  if (!reply) return false;
+
+  gesture.inviting = false;
+  gesture.start = now - elapsed;
+  gesture.reply = reply;
+  gesture.duration = reply.duration;
+  lastTap = 0;
+  noteInteraction(now, !!wish);
+  if (wish) visits.finish(now, true);
+  const change = interact("body");
+  const bonus = change.bond ? ` 亲密度 +${change.bond}` : "";
+  const line = change.unlock ? `解锁「${change.unlock.trick}」啦！`
+    : wish ? thanks(wish)[1] : "抱住啦，暖乎乎的喵～";
+  setEmotion("smile", reply.duration - elapsed + 220, 1, false);
+  showBubble(line + bonus, 2050);
+  const { x, y, r } = headRegion();
+  pop(document.body, x, y + .49 * r, "head");
+  playSound("purr", .54);
+  return true;
+}
+
 function onTap() {
   const now = performance.now();
+  if (acceptHug(now)) return;
   noteInteraction(now);
-  if (now - lastTap < 340) {
-    lastTap = 0;
+  // 先把"这一次点击到底该干什么"算出来，再只播那一个 cue。
+  // 顺序反了（先播 tap 再升级）会让「谢谢喵」和跺脚的「不不不」叠在一起。
+  const plan = planTap({ now, lastTap, pokeStreak, lastPokeAt });
+  lastTap = plan.next.lastTap;
+  pokeStreak = plan.next.pokeStreak;
+  lastPokeAt = plan.next.lastPokeAt;
+  // 只有 plan.cue 非 null 才播：跺脚/转圈的声音由动作自己负责，播两遍就是叠音
+  if (plan.cue) playCue(plan.cue, 0.9);
+
+  if (plan.kind === "spin") {
     stopAllActions();
     startSpin(Math.random() < 0.45 ? 2 : 1);
     return;
   }
-  lastTap = now;
-  pokeStreak = now - lastPokeAt < 7000 ? pokeStreak + 1 : 1;
-  lastPokeAt = now;
-  if (pokeStreak >= 5) {
+  if (plan.kind === "stomp") {
     stopAllActions();
     startStomp();
     if (pokeStreak >= 8) speak("再摸塔菲要爆炸了喵！！", "shock", 3600);
     else speak("不是哥们，这也要摸喵？", "angry", 3200);
     return;
   }
-  if (pokeStreak >= 3) {
+  if (plan.kind === "warn") {
     speak("再摸的话要收费了喵！", "money", 3000);
     return;
   }
@@ -638,9 +844,15 @@ function startGesture(name) {
   const now = performance.now();
   if (!canStartAction(actionState(now), "gesture")) return false;
   gesture.name = name;
+  gesture.reply = null;
+  gesture.inviting = false;
   gesture.start = now;
   gesture.duration = duration;
-  if (name === "touchFace") setEmotion("blush", duration + 400, 1, false);
+  if (name === "touchFace") {
+    setEmotion("blush", duration + 400, 1, false);
+    playCue("touch", 0.95);
+  }
+  if (name === "peace") playCue("peace", 0.8);
   return true;
 }
 
@@ -659,22 +871,30 @@ function startBodyAction(name) {
   return true;
 }
 
-// 统一动作入口：右键菜单、托盘、动作预览都走这里
-// 聊天联动：模型挑好头部小动作后在这里播（不抢台词气泡，也不改表情）
+// 聊天动作只驱动骨骼，保留原回复的气泡和表情。
 function playChatAction(id) {
   const spec = actionById(id);
-  if (!spec || spec.kind !== "body") return false;
+  if (!spec || !CHAT_ACTIONS.includes(id)) return false;
   if (!mesh || dragging) return false;
   // 先把自动散步停掉，否则走路会挡住动作；别的离散动作正在演就让它演完
   stopWalking(false);
-  return startBodyAction(spec.action);
+  const started = spec.kind === "gesture" ? startGesture(spec.gesture) : startBodyAction(spec.action);
+  if (started && gestureControlsArms(spec.gesture)) emotion.ownArms = true;
+  // 靠脸的动作已按头部姿态校准，聊天表情额外的抬头或低头会把手送进脸里。
+  if (started && ["blowKiss", "rubEyes", "askHug"].includes(id)) {
+    setEmotion(spec.emotion, gesture.duration, 1, false);
+  }
+  return started;
 }
 
-function runAction(id) {
+// 右键菜单、托盘和动作预览共用这个入口。
+function runAction(id, keepWish = false) {
   const spec = actionById(id);
   if (!spec) return false;
-  noteInteraction();
+  const stopWalk = spec.kind === "walk" && walker.active;
+  noteInteraction(performance.now(), keepWish);
   stopAllActions();
+  if (stopWalk) return true;
   if (spec.kind === "idle") {
     setEmotion("idle", 1200, 0.55, false);
     showBubble(spec.line || "先安静待机一会儿喵。", 1800);
@@ -708,7 +928,9 @@ function updateSpin(now) {
     spin.playing = false;
     spin.yaw = 0;
   }
-  if (mesh) mesh.rotation.y = spin.yaw;
+  // 注意：转圈期间也要带上 walker.facingYaw，否则刚走过路（朝左）再转圈，
+  // 会先瞬间转正、转完再瞬间转回去——那一下"扭"跟动作曲线无关，是这里漏了朝向
+  if (mesh) mesh.rotation.y = walker.facingYaw + spin.yaw;
   return motion;
 }
 
@@ -731,6 +953,8 @@ function setEmotion(name, durationMs = 2800, intensity = 1, fromUser = true) {
   emotion.name = EMOTIONS[id] ? id : "idle";
   emotion.until = performance.now() + durationMs;
   emotion.intensity = intensity;
+  // 表情会比手势多停留一会儿，收手后也不重复抬臂。
+  emotion.ownArms = gestureControlsArms(gesture.name);
   if (fromUser) lastInteract = performance.now();
 }
 
@@ -782,7 +1006,7 @@ function flushMorphs(dt) {
     const target = morphDesired[name] || 0;
     const cur = morphCurrent[name] || 0;
     let speed = 9;
-    if (name === "まばたき" || name === "眨眼" || name === "blink") speed = 26;
+    if (name === "まばたき" || name === "眨眼" || name === "blink" || name === "ウィンク") speed = 26;
     else if (VISEMES.includes(name) || name === "口") speed = 16;
     const k = 1 - Math.exp(-dt * speed);
     const next = cur + (target - cur) * k;
@@ -1024,60 +1248,9 @@ function openOutfitMenu(x, y) {
   window.pet.ignoreMouse(false);
 }
 
-function loadOutfitTexture(file) {
-  if (outfitCache.has(file)) return Promise.resolve(outfitCache.get(file));
-  return new Promise((resolve, reject) => {
-    const loader = new THREE.TextureLoader();
-    loader.load(
-      TEX_BASE + file,
-      (tex) => {
-        if (originalClothMap) {
-          tex.colorSpace = originalClothMap.colorSpace;
-          tex.wrapS = originalClothMap.wrapS;
-          tex.wrapT = originalClothMap.wrapT;
-          tex.flipY = originalClothMap.flipY;
-          tex.minFilter = originalClothMap.minFilter;
-          tex.magFilter = originalClothMap.magFilter;
-        } else {
-          tex.colorSpace = THREE.SRGBColorSpace;
-        }
-        tex.needsUpdate = true;
-        outfitCache.set(file, tex);
-        resolve(tex);
-      },
-      undefined,
-      reject
-    );
-  });
-}
-
-function pmxUrl(id) {
-  return new URL(`../models/pmx/${id}/taffy.pmx`, import.meta.url).href;
-}
-
-function collectClothMats() {
-  if (!mesh) {
-    clothMats = [];
-    originalClothMap = null;
-    return;
-  }
-  morphIndex = {};
-  if (mesh.morphTargetDictionary) {
-    for (const [name, idx] of Object.entries(mesh.morphTargetDictionary)) {
-      morphIndex[name] = idx;
-    }
-  }
-  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-  clothMats = mats.filter((m) => {
-    const fn = (m.userData && m.userData.MMD && m.userData.MMD.mapFileName) || "";
-    const src = (m.map && m.map.image && (m.map.image.src || m.map.image.currentSrc)) || "";
-    return /cloth/i.test(String(fn)) || /cloth/i.test(String(src));
-  });
-  originalClothMap = (clothMats[0] && clothMats[0].map) || null;
-}
-
 function bindMesh(object, key) {
   const yaw = mesh ? mesh.rotation.y : 0;
+  secondaryRig?.reset();
   if (mesh && mesh !== object) scene.remove(mesh);
   mesh = object;
   mesh.position.set(0, 0, 0);
@@ -1095,83 +1268,70 @@ function bindMesh(object, key) {
     // 子骨骼的 position 是相对父骨骼的偏移，长度即该段骨长
     setLegRig(kneeBone.position.length(), ankleBone.position.length());
   }
-  collectClothMats();
+  morphIndex = { ...mesh.morphTargetDictionary };
   fitCamera();
-}
-
-function loadPmxFile(url) {
-  return new Promise((resolve, reject) => {
-    pmxLoader.load(url, resolve, undefined, reject);
-  });
-}
-
-function outfitCacheKey(o) {
-  if (o && o.pmxUrl) return o.pmxUrl;
-  if (o && o.pmx) return o.pmx;
-  return "1883";
-}
-
-function outfitModelUrl(o) {
-  if (o && o.pmxUrl) return o.pmxUrl;
-  if (o && o.pmx) return pmxUrl(o.pmx);
-  return BASE_PMX;
-}
-
-async function showPmx(o) {
-  const key = outfitCacheKey(o);
-  if (currentPmxKey === key && mesh) return;
-  if (meshCache.has(key)) {
-    bindMesh(meshCache.get(key), key);
-    return;
+  // 头发这种"挂件"用弹簧跟随，不跟身体硬转（换模型/换衣服时要重建）
+  secondaryRig = createSecondaryRig(THREE, mesh);
+  // 骨架自检：缺骨时对应通道会**静默失效**（不报错，只是不动），所以这里必须喊出来
+  rigReport = checkRig(mesh.skeleton.bones.map((b) => b.name));
+  if (rigReport.warnings.length) {
+    console.info("taffy: 骨架次要骨不全（效果打折，不影响可用） ——\n  " + rigReport.warnings.join("\n  "));
   }
-  const obj = await loadPmxFile(outfitModelUrl(o));
-  meshCache.set(key, obj);
-  bindMesh(obj, key);
+  if (!rigReport.ok) {
+    console.warn("taffy: 骨架不全，以下功能会失效 ——\n  " + rigReport.problems.join("\n  "));
+  }
 }
 
+// 只有最后一次选择能更改场景、列表和持久化设置。
 async function applyOutfit(index, announce = true) {
-  if (!mesh) return;
-  const i = ((index % OUTFITS.length) + OUTFITS.length) % OUTFITS.length;
-  const o = OUTFITS[i];
+  if (!wardrobe) return false;
+  if (announce && visits.current) noteInteraction();
+  const o = OUTFITS[((index % OUTFITS.length) + OUTFITS.length) % OUTFITS.length];
   const token = ++outfitToken;
-  const needsLoad = outfitCacheKey(o) !== currentPmxKey && !meshCache.has(outfitCacheKey(o));
-  let loadingTimer = 0;
-  if (needsLoad) {
-    loadingTimer = window.setTimeout(() => speak("换衣服中喵…", "blush", 1600), 280);
-  }
+  pendingOutfit = o;
+  const timer = announce ? window.setTimeout(() => {
+    if (token === outfitToken) speak("换衣服中喵…", "blush", 1600);
+  }, 400) : 0;
   try {
-    await showPmx(o.pmx || o.pmxUrl ? o : { id: "1883" });
+    if (!await wardrobe.wear(o) || token !== outfitToken) return false;
+    outfitIndex = OUTFITS.indexOf(o);
+    try { localStorage.setItem("taffy-outfit", o.id); } catch {}
+    if (outfitMenuOpen) buildOutfitMenu();
+    if (announce) speak(o.line, o.emotion || "happy", 2800);
+    return true;
   } catch (err) {
-    window.clearTimeout(loadingTimer);
-    console.error("pmx outfit failed", outfitCacheKey(o), err);
-    if (announce) speak("这套衣服穿不上喵。", "sad");
-    return;
+    console.error("outfit load failed", o.id, err);
+    if (announce && token === outfitToken) speak("衣服或贴图没加载好，先穿原来这套喵。", "sad");
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+    if (token === outfitToken) pendingOutfit = null;
   }
-  window.clearTimeout(loadingTimer);
+}
+
+async function restoreOutfit() {
+  const token = outfitToken;
+  await refreshExtraOutfits();
   if (token !== outfitToken) return;
-  if (!o.pmx && !o.pmxUrl) {
-    let tex = baseClothMap || originalClothMap;
-    if (o.file) {
-      try {
-        tex = await loadOutfitTexture(o.file);
-      } catch (err) {
-        console.error("outfit load failed", o.file, err);
-        if (announce) speak("这套衣服找不到喵。", "sad");
-        return;
-      }
-    }
+  let saved;
+  try { saved = localStorage.getItem("taffy-outfit"); } catch {}
+  const index = OUTFITS.findIndex(o => o.id === saved);
+  if (index > 0) await applyOutfit(index, false);
+}
+
+async function applyOutfitById(id) {
+  let index = OUTFITS.findIndex(o => o.id === id);
+  if (index < 0) {
+    // 可能刚在预览窗口导入，桌宠启动时还没有这一套。
+    const token = ++outfitToken;
+    wardrobe?.cancel();
+    pendingOutfit = null;
+    await refreshExtraOutfits();
     if (token !== outfitToken) return;
-    for (const mat of clothMats) {
-      mat.map = tex;
-      mat.needsUpdate = true;
-    }
+    index = OUTFITS.findIndex(o => o.id === id);
   }
-  outfitIndex = i;
-  try {
-    localStorage.setItem("taffy-outfit", o.id);
-  } catch {}
-  if (outfitMenuOpen) buildOutfitMenu();
-  if (announce) speak(o.line, o.emotion || "happy", 2800);
+  if (index >= 0) await applyOutfit(index);
+  else speak("没找到这套衣服喵。", "sad");
 }
 
 function mergeExtraOutfits(extras) {
@@ -1237,10 +1397,18 @@ async function removeImportedOutfit(id) {
     }
     const cur = OUTFITS[outfitIndex];
     const gone = OUTFITS.find((o) => o.id === id);
-    if (gone && gone.pmxUrl) meshCache.delete(gone.pmxUrl);
+    if (pendingOutfit === gone) {
+      wardrobe?.cancel();
+      outfitToken++;
+      pendingOutfit = null;
+    }
+    if (gone?.pmxUrl) wardrobe?.forget(gone.pmxUrl);
     OUTFITS = OUTFITS.filter((o) => o.id !== id);
     if (cur && cur.id === id) await applyOutfit(0);
-    else if (outfitMenuOpen) buildOutfitMenu();
+    else {
+      outfitIndex = Math.max(0, OUTFITS.indexOf(cur));
+      if (outfitMenuOpen) buildOutfitMenu();
+    }
     speak("这套导入的衣服拿走了喵。", "smile");
   } catch (err) {
     console.error("remove outfit failed", err);
@@ -1249,12 +1417,120 @@ async function removeImportedOutfit(id) {
 }
 
 function cycleOutfit(dir) {
-  applyOutfit(outfitIndex + dir);
+  applyOutfit((pendingOutfit ? OUTFITS.indexOf(pendingOutfit) : outfitIndex) + dir);
 }
+
+// 主动来访与散步共用走路骨骼。只响应真实操作才刷新困意计时。
+const wishEl = document.getElementById("wish");
+const fulfill = document.getElementById("fulfill");
+announceWish(null);
+let wishTimer;
+const visits = createVisits({
+  read: readSave,
+  plan: (move, preview) => window.pet.visitPlan(move, preview),
+  blocked(manual) {
+    if (document.hidden || !loaderEl.hidden || !mesh || pendingOutfit || dragging || menuOpen ||
+        chatBusy || chatOpen || actionMenuOpen || outfitMenuOpen || walker.active ||
+        gesture.name || bodyAct.name || spin.playing || stomp.playing) return true;
+    return !manual && (hoverSolid || idleAct.name || sleep.stage !== "awake" || sleep.blend > .01 ||
+      !bubbleEl.hidden || performance.now() < emotion.until || walker.blend > .01);
+  },
+  move(direction, now) {
+    walker.generation++;
+    Object.assign(walker, { active:true, manual:false, brisk:true, direction,
+      startedAt:now, stopAt:Infinity, nextAutoAt:Infinity, lastStepAt:now,
+      stepError:0, stepPending:false, distToEdge:Infinity });
+  },
+  stop: () => stopWalking(),
+  prompt(wish, now) {
+    announceWish(wish);
+    const spec = actionById(wish.pose);
+    if (startGesture(spec.gesture)) {
+      if (wish.type === "hug") {
+        gesture.inviting = true;
+        // 由来访计时器收起邀请，留出一段余量供超时那一帧采样淡出。
+        gesture.duration = wish.wait + 500;
+      }
+      setEmotion(spec.emotion, gesture.duration, .9, false);
+    }
+    talkingUntil = now + 1850;
+    wishEl.dataset.kind = wish.type;
+    document.getElementById("wishLine").textContent = wish.line;
+    fulfill.querySelector("use").setAttribute("href", "./play-art.svg#" + (wish.type === "hug" ? "heart" : "paw"));
+    fulfill.querySelector("span").textContent = { head:"摸摸头", feed:"喂一条", hug:"抱抱" }[wish.type];
+    fulfill.title = wish.type === "feed" ? `还剩 ${readSave().snacks} 条小鱼干`
+      : wish.type === "hug" ? "也可以直接点小菲，抱住她" : "也可以直接点小菲的头，或左右轻抚";
+    wishEl.hidden = false;
+    wishTimer = document.getElementById("wishTime").animate(
+      [{ transform:"scaleX(1)" }, { transform:"scaleX(0)" }], { duration:wish.wait, fill:"forwards" });
+    restartHoverHold(now);
+  },
+  hide() {
+    announceWish(null);
+    wishEl.hidden = true;
+    wishTimer?.cancel();
+    if (gesture.inviting || gesture.name === "askPat" || gesture.name === "askFish") {
+      clearDiscreteActions();
+      emotion.until = 0;
+      talkingUntil = 0;
+    }
+    restartHoverHold();
+  },
+});
+fulfill.addEventListener("click", () => {
+  const wish = visits.asking();
+  if (wish) desktopCare(wish.type);
+});
+document.getElementById("later").addEventListener("click", () => visits.finish(performance.now(), false));
+function tryVisit(type) {
+  if (!visits.enabled || !mesh || dragging || chatOpen || chatBusy || pendingOutfit) return;
+  const now = performance.now();
+  visits.cancel(now);
+  stopAllActions();
+  closeMenu();
+  closeActionMenu();
+  closeOutfitMenu();
+  bubbleEl.hidden = true;
+  lastInteract = now;
+  if (type === "feed" && !readSave().snacks) {
+    showBubble("小鱼干吃光啦，去游乐屋玩一局吧！", 2600);
+    visits.arm(now);
+    return;
+  }
+  visits.begin(type);
+}
+document.addEventListener("visibilitychange", () => {
+  const now = performance.now();
+  if (document.hidden) visits.cancel(now);
+  else visits.arm(now);
+});
+
+const feedButton = menuEl.querySelector('[data-act="feed"]');
+function refreshSnacks() {
+  feedButton.textContent = `喂小鱼干 ×${readSave().snacks}`;
+}
+window.addEventListener("storage", e => {
+  if (e.key !== SAVE_KEY) return;
+  if (menuOpen) refreshSnacks();
+  const now = performance.now();
+  // 游乐屋的互动也能回应，桌面端不再二次扣鱼、加分。
+  const wish = visits.asking();
+  if (wish && e.newValue) {
+    const before = parseSave(e.oldValue), after = parseSave(e.newValue);
+    if ((wish.type === "head" && after.pats > before.pats) ||
+        (wish.type === "feed" && after.feeds > before.feeds)) {
+      visits.finish(now, true);
+      runAction("careJoy", true);
+      return;
+    }
+  }
+  visits.arm(now);
+});
 
 function openMenu(x, y) {
   walkWasActiveOnMenuOpen = walker.active;
-  noteInteraction();
+  refreshSnacks();
+  noteInteraction(performance.now(), !!visits.asking());
   closeActionMenu();
   menuEl.hidden = false;
   menuOpen = true;
@@ -1281,6 +1557,8 @@ menuEl.addEventListener("click", (event) => {
   const act = btn.dataset.act;
   closeMenu();
   if (act === "chat") openChat("chat");
+  if (act === "play") window.pet.openStudio("play");
+  if (act === "feed") desktopCare("feed");
   if (act === "smaller") {
     const i = currentSizeIndex();
     if (i <= 0) speak("已经是最小的喵。", "sad");
@@ -1362,7 +1640,9 @@ for (const [ch, fn] of updateChannels) {
 // ---------- 托盘菜单命令 ----------
 if (window.pet && typeof window.pet.onSettings === "function") {
   window.pet.onSettings((settings) => {
-    if (!settings || typeof settings.walkMode !== "boolean") return;
+    if (!settings) return;
+    applyAppearance(settings);
+    if (typeof settings.walkMode !== "boolean") return;
     if (settings.walkMode === walkModeEnabled) return;
     setWalkMode(settings.walkMode, true, false);
   });
@@ -1371,6 +1651,7 @@ if (window.pet && typeof window.pet.onSettings === "function") {
 if (window.pet && typeof window.pet.getSettings === "function") {
   window.pet.getSettings().then((settings) => {
     if (!settings) return;
+    applyAppearance(settings);
     if (settings.walkModeSaved) {
       setWalkMode(Boolean(settings.walkMode), false, false);
     } else if (walkModeEnabled) {
@@ -1379,9 +1660,37 @@ if (window.pet && typeof window.pet.getSettings === "function") {
   }).catch(() => {});
 }
 
+// Ctrl+滚轮 = 无级缩放，Shift+滚轮 = 不透明度。两者都在主进程落盘。
+window.addEventListener(
+  "wheel",
+  (event) => {
+    if (!event.ctrlKey && !event.shiftKey) return;
+    if (!window.pet || typeof window.pet.setSettings !== "function") return;
+    event.preventDefault();
+    const dir = event.deltaY > 0 ? -1 : 1;
+    if (event.ctrlKey) {
+      const next = Math.min(1.7, Math.max(0.5, Math.round((appearance.scale + dir * 0.07) * 100) / 100));
+      if (next === appearance.scale) return;
+      appearance.scale = next;
+      window.pet.setSettings({ scale: next }).catch(() => {});
+      showBubble("大小 " + Math.round(next * 100) + "%", 900);
+    } else {
+      const next = Math.min(1, Math.max(0.25, Math.round((appearance.opacity + dir * 0.07) * 100) / 100));
+      if (next === appearance.opacity) return;
+      appearance.opacity = next;
+      if (stage) stage.style.opacity = String(next);
+      window.pet.setSettings({ opacity: next }).catch(() => {});
+      showBubble("不透明度 " + Math.round(next * 100) + "%", 900);
+    }
+  },
+  { passive: false }
+);
+
 window.pet.onTrayCommand((msg) => {
   const cmd = typeof msg === "string" ? msg : msg && msg.cmd;
-  if (cmd === "set-api-key") openChat("key");
+  if (cmd === "ask-hug") tryVisit("hug");
+  else if (cmd === "ask-pat" || cmd === "ask-fish") tryVisit(cmd === "ask-pat" ? "head" : "feed");
+  else if (cmd === "set-api-key") openChat("key");
   else if (cmd === "credit") speak(CREDIT, "glasses", 5200);
   else if (cmd === "actions") {
     noteInteraction();
@@ -1394,8 +1703,7 @@ window.pet.onTrayCommand((msg) => {
   }
   else if (cmd === "outfits") openOutfitMenu(16, 48);
   else if (cmd === "apply-outfit") {
-    const i = OUTFITS.findIndex((o) => o.id === msg.id);
-    if (i >= 0) applyOutfit(i);
+    applyOutfitById(msg.id);
   }
   else if (cmd === "play-action") runAction(msg && msg.motion);
   else if (cmd === "walk-mode") setWalkMode(!walkModeEnabled);
@@ -1403,24 +1711,46 @@ window.pet.onTrayCommand((msg) => {
   else if (cmd === "open-settings") {
     if (window.pet && typeof window.pet.openSettings === "function") window.pet.openSettings();
   }
+  else if (cmd === "gaze") {
+    // 主进程轮询全局光标送来的方向（右正 / 上正），没在悬停时用它当视线目标
+    gaze.nx = Number(msg.nx) || 0;
+    gaze.ny = Number(msg.ny) || 0;
+  }
+  else if (cmd === "agent") handleAgentStatus(msg && msg.state, msg && msg.text);
   else if (cmd === "no-feed") showBubble("更新源还没配置喵，等塔菲作者发布新版本就行。", 5000);
   else if (cmd === "no-download") showBubble("没有已下载的更新喵。", 4000);
 });
 
+const maskPixel = new Uint8Array(4);
+let alphaCacheCell = "";
+let alphaCacheAt = 0;
+let alphaCacheValue = 0;
+
+// 读 mask 缓冲的 1 像素判断光标是否落在小菲身上。
+// 只读 256² 的小图，避免每次 pointermove 都去回读整块 drawingBuffer（会阻塞 GPU 管线）。
 function readAlpha(clientX, clientY) {
-  const gl = renderer.getContext();
-  const canvas = renderer.domElement;
-  const rect = canvas.getBoundingClientRect();
+  const rect = renderer.domElement.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return 0;
   if (clientX < rect.left || clientX >= rect.right || clientY < rect.top || clientY >= rect.bottom) return 0;
-  const ratio = renderer.getPixelRatio();
-  const x = Math.max(0, Math.min(gl.drawingBufferWidth - 1, Math.round((clientX - rect.left) * ratio)));
-  const y = Math.max(
-    0,
-    Math.min(gl.drawingBufferHeight - 1, Math.round((rect.bottom - clientY) * ratio))
-  );
-  const pixel = new Uint8Array(4);
-  gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-  return pixel[3];
+
+  // 同一个 4px 格子里反复移动不重复回读
+  const cell = ((clientX - rect.left) / 4 | 0) + ":" + ((clientY - rect.top) / 4 | 0);
+  const now = performance.now();
+  if (cell === alphaCacheCell && now - alphaCacheAt < 60) return alphaCacheValue;
+
+  const u = (clientX - rect.left) / rect.width;
+  const v = (clientY - rect.top) / rect.height;
+  const x = Math.min(MASK_SIZE - 1, Math.max(0, Math.floor(u * MASK_SIZE)));
+  const y = Math.min(MASK_SIZE - 1, Math.max(0, Math.floor((1 - v) * MASK_SIZE)));
+  try {
+    renderer.readRenderTargetPixels(maskTarget, x, y, 1, 1, maskPixel);
+  } catch (err) {
+    return 0;
+  }
+  alphaCacheCell = cell;
+  alphaCacheAt = now;
+  alphaCacheValue = maskPixel[3];
+  return alphaCacheValue;
 }
 
 function updateIgnore(clientX, clientY) {
@@ -1436,7 +1766,7 @@ function updateIgnore(clientX, clientY) {
     window.pet.ignoreMouse(false);
     return;
   }
-  const overUi = !bubbleEl.hidden;
+  const overUi = !bubbleEl.hidden || (!wishEl.hidden && wishEl.contains(document.elementFromPoint(clientX, clientY)));
   const alpha = readAlpha(clientX, clientY);
   const wasHover = hoverSolid;
   hoverSolid = alpha > 12;
@@ -1455,15 +1785,93 @@ window.addEventListener("pointermove", (event) => {
   if (dragging && lastScreen) {
     const dx = event.screenX - lastScreen.x;
     const dy = event.screenY - lastScreen.y;
-    if (Math.abs(dx) + Math.abs(dy) > 2) dragMoved = true;
+    if (Math.abs(dx) + Math.abs(dy) > 2 || movedFromPress(event)) {
+      if (!dragMoved && visits.current) noteInteraction();
+      if (!dragMoved && gesture.reply) clearDiscreteActions();
+      dragMoved = true;
+    }
     window.pet.moveBy(dx, dy);
     lastScreen = { x: event.screenX, y: event.screenY };
     return;
   }
-  updateIgnore(event.clientX, event.clientY);
+  // 命中检测要走 GPU 回读，很贵；pointermove 一秒能来上百次。
+  // 这里只记住最新位置，交给下一帧统一判定（每帧最多一次）
+  pendingIgnoreX = event.clientX;
+  pendingIgnoreY = event.clientY;
+  pendingButtons = event.buttons;
+  pendingIgnoreReady = true;
 });
 
+let pendingIgnoreX = 0;
+let pendingIgnoreY = 0;
+let pendingIgnoreReady = false;
+let pendingButtons = 0;
+const stroke = createStrokeTracker();
+document.documentElement.addEventListener("pointerleave", () => {
+  if (dragging) return;
+  hoverSolid = false;
+  hoverSince = 0;
+  pendingIgnoreReady = false;
+  stroke(null, performance.now());
+});
+const headCenter = new THREE.Vector3();
+const hairTop = new THREE.Vector3();
+function headRegion() {
+  // 和相机一起缩放，兼容不同的桌宠窗口和底部停靠留白。
+  const { left, top, width, height } = renderer.domElement.getBoundingClientRect();
+  mesh.localToWorld(headCenter.set(0, 13.6, 0)).project(camera);
+  mesh.localToWorld(hairTop.set(0, 17, 0)).project(camera);
+  return {
+    x: left + width * (1 + headCenter.x) / 2,
+    y: top + height * (1 - headCenter.y) / 2,
+    r: Math.max(1, height * Math.abs(hairTop.y - headCenter.y) / 2),
+  };
+}
+function desktopCare(type) {
+  if (!mesh || !loaderEl.hidden) return;
+  const wish = visits.asking();
+  const requested = wish?.type === type;
+  if (type === "hug") {
+    if (requested) acceptHug(performance.now());
+    return;
+  }
+  const change = interact(type, { requested });
+  if (change.reason) {
+    if (wish) {
+      const line = document.getElementById("wishLine");
+      line.textContent = change.reason;
+      setTimeout(() => { if (visits.asking() === wish) line.textContent = wish.line; }, 1400);
+    }
+    else showBubble(change.reason, 1800);
+    return;
+  }
+  const [action, line] = requested ? thanks(wish) : reaction(type);
+  if (requested) visits.finish(performance.now(), true);
+  runAction(action, requested);
+  if (requested) playSound(type === "head" ? "purr" : "chirp", .6);
+  const { x, y, r } = headRegion();
+  pop(document.body, x, y + (type === "feed" ? r * .48 : 0), type);
+  const message = change.unlock ? `${line} 解锁「${change.unlock.trick}」！` : line;
+  showBubble(`${message} 亲密度 +${change.bond}`, 2900);
+}
+function flushPendingIgnore() {
+  if (!pendingIgnoreReady) return;
+  pendingIgnoreReady = false;
+  updateIgnore(pendingIgnoreX, pendingIgnoreY);
+  const now = performance.now();
+  if (!mesh || !hoverSolid || pendingButtons || dragging || menuOpen || actionMenuOpen ||
+      outfitMenuOpen || chatOpen || chatBusy || sleep.blend > .05 ||
+      gesture.inviting || (!visits.asking() && Object.values(actionState(now)).some(Boolean))) {
+    stroke(null, now);
+    return;
+  }
+  const { x, y, r } = headRegion();
+  const dx = (pendingIgnoreX - x) / r, dy = (pendingIgnoreY - y) / r;
+  if (stroke(dx * dx + dy * dy < 1.12 ? dx : null, now)) desktopCare("head");
+}
+
 window.addEventListener("pointerdown", (event) => {
+  if (wishEl.contains(event.target)) return;
   if (event.button === 2) return;
   if (menuOpen && !menuEl.contains(event.target)) closeMenu();
   if (actionMenuOpen && !actionMenuEl.contains(event.target)) closeActionMenu();
@@ -1488,19 +1896,28 @@ window.addEventListener("pointerdown", (event) => {
   }
   const alpha = readAlpha(event.clientX, event.clientY);
   if (alpha <= 12) return;
-  noteInteraction();
+  noteInteraction(performance.now(), !!visits.asking() || !!gesture.reply);
   dragging = true;
   dragMoved = false;
+  pressPoint = { screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY };
   lastScreen = { x: event.screenX, y: event.screenY };
   window.pet.ignoreMouse(false);
 });
 
 window.addEventListener("pointerup", (event) => {
   if (!dragging) return;
+  dragMoved ||= movedFromPress(event);
+  pressPoint = null;
   dragging = false;
   lastScreen = null;
-  if (!dragMoved && event.button === 0) onTap();
-  else restartHoverHold();
+  if (!dragMoved && event.button === 0) {
+    const head = headRegion();
+    if (visits.asking()?.type === "head" && Math.hypot(event.clientX - head.x, event.clientY - head.y) < head.r * 1.1) desktopCare("head");
+    else onTap();
+  } else {
+    if (visits.current) noteInteraction();
+    restartHoverHold();
+  }
 });
 
 window.addEventListener("contextmenu", (event) => {
@@ -1534,19 +1951,6 @@ function bone(name) {
   return mesh.skeleton.bones.find((b) => b.name === name) || null;
 }
 
-function boneAny(...names) {
-  if (!mesh) return null;
-  return pickByAliasPriority(mesh.skeleton.bones, names);
-}
-
-const legBoneRestPositions = new WeakMap();
-function setLegBoneOffset(target, x = 0, y = 0) {
-  if (!target) return;
-  if (!legBoneRestPositions.has(target)) legBoneRestPositions.set(target, target.position.clone());
-  const rest = legBoneRestPositions.get(target);
-  target.position.set(rest.x + x, rest.y + y, rest.z);
-}
-
 function setMorph(name, value) {
   const idx = morphIndex[name];
   if (idx == null || !mesh.morphTargetInfluences) return;
@@ -1555,18 +1959,33 @@ function setMorph(name, value) {
 
 function activeEmotion(now) {
   if (now < emotion.until) return emotion;
+  // 来访常在空闲 45 秒后才开始。跑动和停步时抬头看人，别沿用待机时的困脸。
+  if (visits.route || visits.current?.phase === "arrived") {
+    return { name: "smile", until: 0, intensity: .78 };
+  }
   const idleName = now - lastInteract > 45000 ? "sleepy" : idleEmotionByHour();
   return { name: idleName, until: 0, intensity: idleName === "sleepy" ? 0.62 : 0.42 };
 }
 
-function applyEmotionMorphs(now, t) {
+function applyEmotionMorphs(now, t, gestureMotion, spinMotion, bodyMotion) {
   const cur = activeEmotion(now);
-  const spec = EMOTIONS[cur.name] || EMOTIONS.idle;
+  const smileEyes = Math.max(gestureMotion.smileEyes || 0, spinMotion.smileEyes || 0, bodyMotion.smileEyes || 0);
+  const timedEyes = ((gestureMotion.wink != null || gestureMotion.smileEyes != null || gestureMotion.eyeClose != null) && gestureMotion.weight > 0)
+    || spinMotion.ground > 0 || bodyMotion.wink != null || bodyMotion.smileEyes != null || bodyMotion.eyeClose > 0;
+  if (Math.max(gestureMotion.wink || 0, bodyMotion.wink || 0, smileEyes, bodyMotion.eyeClose || 0, gestureMotion.eyeClose || 0) > .5)
+    nextBlink = Math.max(nextBlink, now / 1000 + 2.4);
+  // 动作自带眼神时，避免聊天表情或随机眨眼盖住节拍。
+  const spec = timedEyes && EYE_LOCK.has(cur.name) ? EMOTIONS.smile : EMOTIONS[cur.name] || EMOTIONS.idle;
+  if (smileEyes > 0) wantMorph("笑い", smileEyes);
+  if (bodyMotion.wink > 0) wantMorph("ウィンク", bodyMotion.wink);
+  heartExpression(gestureMotion, wantMorph);
+  const pout = gestureMotion.kissPout || 0;
+  if (pout > 0) wantMorph("う", pout * .91);
   for (const [name, weight] of Object.entries(spec.morphs)) {
-    wantMorph(name, weight * cur.intensity);
+    wantMorph(name, weight * cur.intensity * (name === "にこり" ? 1 - pout : 1));
   }
 
-  if (hoverSolid && hoverSince && now - hoverSince > 5000 && cur.name !== "angry") {
+  if (!visits.current && hoverSolid && hoverSince && now - hoverSince > 5000 && cur.name !== "angry") {
     wantMorph("照れ", 0.45);
     wantMorph("にこり", 0.35);
     // 被摸久了就害羞地摸摸脸
@@ -1576,8 +1995,11 @@ function applyEmotionMorphs(now, t) {
   }
   if (dragging) wantMorph("びっくり", 0.35);
 
-  if (now / 1000 > nextMicro && now >= emotion.until && !dragging && !spin.playing && !stomp.playing && !walker.active) {
+  // 睡着/犯困时不再随机换表情：星星眼、眨眼、脸红这些"精神很好"的小表情
+  // 叠在闭着的眼睛上会瞬间出戏。
+  if (!visits.current && now / 1000 > nextMicro && now >= emotion.until && !dragging && !spin.playing && !stomp.playing && !walker.active && sleep.blend < 0.01) {
     const r = Math.random();
+    microCount += 1;
     if (r < 0.045) startSpin(1);
     else {
       const pick = MICRO_POOL[Math.floor(Math.random() * MICRO_POOL.length)];
@@ -1592,30 +2014,40 @@ function applyEmotionMorphs(now, t) {
   if (lookDown > 0.02) wantMorph("下", lookDown);
 
   const talking = now < talkingUntil;
-  if (talking && !MOUTH_HOLD.has(cur.name)) {
+  if (talking && !MOUTH_HOLD.has(cur.name) && !pout && !gestureMotion.eyeClose) {
     const vi = Math.floor(t * 7.5) % VISEMES.length;
     const w = 0.22 + Math.abs(Math.sin(t * 11)) * 0.5;
     wantMorph(VISEMES[vi], w);
     wantMorph("口", w * 0.55);
   }
 
-  const blinking = now < blinkUntil;
-  if (!EYE_LOCK.has(cur.name) || blinking) {
-    if (now / 1000 > nextBlink) {
-      blinkUntil = now + 130;
-      nextBlink = now / 1000 + 2.2 + Math.random() * 3.2;
-    }
-    if (now < blinkUntil) {
-      wantMorph("まばたき", 1);
-      wantMorph("眨眼", 1);
-      wantMorph("blink", 1);
+  // 打瞌睡 / 睡着：眼皮完全跟着 sleep.blend 走，同时停掉自动眨眼——
+  // 已经闭着的眼睛再"眨"一下，会在眼皮上闪一个跳变。
+  const eyesShut = Math.max(eyeCloseAmount(sleep.blend), gestureMotion.eyeClose || 0);
+  if (eyesShut > 0.002) {
+    wantMorph("まばたき", eyesShut);
+    wantMorph("眨眼", eyesShut);
+    wantMorph("blink", eyesShut);
+  } else {
+    const blinking = now < blinkUntil;
+    if (!timedEyes && (!EYE_LOCK.has(cur.name) || blinking)) {
+      if (now / 1000 > nextBlink) {
+        blinkUntil = now + 130;
+        nextBlink = now / 1000 + 2.2 + Math.random() * 3.2;
+      }
+      if (now < blinkUntil) {
+        wantMorph("まばたき", 1);
+        wantMorph("眨眼", 1);
+        wantMorph("blink", 1);
+      }
     }
   }
 }
 
 function fitCamera() {
   if (!mesh) return;
-  const box = new THREE.Box3().setFromObject(mesh);
+  if (!mesh.boundingBox) mesh.computeBoundingBox();
+  const box = mesh.boundingBox;
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
   const fov = (camera.fov * Math.PI) / 180;
@@ -1628,6 +2060,7 @@ function fitCamera() {
 }
 
 function maybeStartAutoWalk(now) {
+  if (visits.current) return;
   if (!walkModeEnabled) {
     walker.nextAutoAt = Infinity;
     return;
@@ -1636,7 +2069,7 @@ function maybeStartAutoWalk(now) {
   const state = actionState(now);
   const blocked =
     dragging || hoverSolid || menuOpen || actionMenuOpen || outfitMenuOpen || chatOpen ||
-    state.spin || state.gesture || state.stomp;
+    state.spin || state.gesture || state.stomp || sleep.blend > 0.05;
   if (blocked) {
     scheduleAutoWalk(now);
     return;
@@ -1667,9 +2100,10 @@ function updateWalking(now, dt) {
   if (!walker.active && walker.blend < 0.001) {
     walker.blend = 0;
     walker.fading = false;
+    walker.brisk = false;
   }
 
-  const targetYaw = facingYawForDirection(walker.direction, walker.blend);
+  const targetYaw = facingYawForDirection(walker.direction, walker.blend, walker.brisk);
   const yawK = 1 - Math.exp(-dt * 8);
   walker.facingYaw += (targetYaw - walker.facingYaw) * yawK;
 
@@ -1687,10 +2121,19 @@ function updateWalking(now, dt) {
   ) {
     const elapsed = Math.min(120, Math.max(33, now - walker.lastStepAt));
     walker.lastStepAt = now;
+    const route = visits.route;
+    const generation = walker.generation;
+    const motion = stride(elapsed, window.innerHeight, walker.blend, route?.remaining ?? Infinity, walker.stepError);
+    walker.stepError = motion.error;
+    if (!motion.step) return sampleWalkMotion((now - walker.startedAt) / 1000, walker.blend, walker.brisk, walker.direction);
     walker.stepPending = true;
-    // 位移与步频挂钩（2.2 步/秒），步幅才不会随步频变化而打滑
-    Promise.resolve(window.pet.walkStep(walker.direction, elapsed * 0.034))
+    Promise.resolve(window.pet.walkStep(walker.direction, motion.step))
       .then((result) => {
+        if (generation !== walker.generation) return;
+        if (route) {
+          visits.moved(route, result, performance.now());
+          return;
+        }
         if (result && (result.direction === -1 || result.direction === 1)) {
           const hitEdge = result.hitEdge === true;
           walker.direction = result.direction;
@@ -1698,36 +2141,140 @@ function updateWalking(now, dt) {
           if (hitEdge) bounceOffWall();
         }
       })
-      .catch((err) => console.warn("walk step failed", err))
+      .catch((err) => {
+        if (route && generation === walker.generation) visits.moved(route, null, performance.now());
+        console.warn("walk step failed", err);
+      })
       .finally(() => {
-        walker.stepPending = false;
+        if (generation === walker.generation) walker.stepPending = false;
       });
   }
 
-  return sampleWalkMotion((now - walker.startedAt) / 1000, walker.blend);
+  return sampleWalkMotion((now - walker.startedAt) / 1000, walker.blend, walker.brisk, walker.direction);
 }
+
+// 睡觉时不该发生的事：自己走路、插播待机微动作、随机换表情。
+// 判断放在一处，免得四处各写一份条件然后慢慢漂。
+function sleepBlockedByAction(now) {
+  return Boolean(
+    bodyAct.name || gesture.name || spin.playing || stomp.playing || walker.active ||
+    dragging || hoverSolid || chatOpen || menuOpen || actionMenuOpen || outfitMenuOpen ||
+    now < talkingUntil || !mesh
+  );
+}
+
+// 打瞌睡 / 睡觉的推进：状态机、权重平滑、眼皮都在 sleep.mjs 里，
+// 这里只负责把"多久没理我"和"是不是正在忙"喂进去（同一份逻辑单测也跑）。
+function updateSleep(now, dt) {
+  const idleMs = sleep.forceIdleMs != null ? sleep.forceIdleMs : now - lastInteract;
+  const busy = sleepBlockedByAction(now);
+  // 自己犯困不算用户互动。动作结束后沿用原计时，避免反复揉眼或推迟入睡。
+  const occupied = busy || !!visits.current || !!idleAct.name || chatBusy || !!pendingOutfit ||
+    document.hidden || !loaderEl.hidden || !bubbleEl.hidden;
+  if (eyeRub.shouldStart({ idleMs, busy: occupied, enabled: companion.eyeRub }) && startGesture("rubEyes")) {
+    setEmotion(actionById("rubEyes").emotion, gesture.duration, .9, false);
+  }
+  const next = stepSleep(sleep, { idleMs, busy, dt });
+  sleep.stage = next.stage;
+  sleep.blend = next.blend;
+  return sleep.blend;
+}
+
+// 待机微动作的调度与采样。只有"完全空闲"（没有动作、没在走、没拖动、没开菜单）
+// 才会被排进来；用户一有动作就立刻收掉，避免和真实动作抢通道。
+function updateIdleMotion(now) {
+  if (idleAct.name && now - idleAct.start >= idleAct.duration) idleAct.name = "";
+  if (!idleAct.name) {
+    if (!nextIdleAt) nextIdleAt = now + 12000 + Math.random() * 9000;
+    // 犯困/睡着时不再插播待机微动作：那些都是"精神很好"的小动作
+    const busy = Boolean(
+      bodyAct.name || gesture.name || spin.playing || stomp.playing || walker.active ||
+      dragging || chatOpen || menuOpen || actionMenuOpen || outfitMenuOpen || !mesh ||
+      sleep.blend > 0.01 || visits.current
+    );
+    if (!busy && now >= nextIdleAt && IDLE_MOTION_IDS.length) {
+      startIdleMotion(pickIdleMotion(), now);
+      nextIdleAt = now + 18000 + Math.random() * 27000;
+    }
+  }
+  if (!idleAct.name) return null;
+  const p = Math.min(1, (now - idleAct.start) / Math.max(1, idleAct.duration));
+  // 理头发没有加性曲线，画面由 gesture 槽负责。
+  return idleMotion(idleAct.name, p);
+}
+
+// 启动一条待机微动作。带 gesture 的委托给手势系统（要手部 IK），
+// 其余的是纯加性曲线；两种情况都顺带配个表情。
+function startIdleMotion(name, now = performance.now()) {
+  const duration = idleMotionDuration(name);
+  if (!duration) return false;
+  const gestureName = idleMotionGesture(name);
+  if (gestureName && !startGesture(gestureName)) return false;
+  idleAct.name = name;
+  idleAct.start = now;
+  idleAct.duration = duration;
+  const emotion = idleMotionEmotion(name);
+  if (emotion) {
+    if (EMOTIONS[emotion]) setEmotion(emotion, duration + 400, 0.9, false);
+    else console.warn("taffy: 待机微动作 " + name + " 声明的表情 " + emotion + " 不存在");
+  }
+  return true;
+}
+
+// 什么时候需要满帧：交互、动作、说话、眨眼、加载中……
+// 其余时间（纯待机呼吸）压到 30fps，桌宠常驻一天能省一半 GPU
+function isBusyFrame(now) {
+  return (
+    dragging || hoverSolid || menuOpen || actionMenuOpen || outfitMenuOpen || chatOpen ||
+    !!gesture.name || !!bodyAct.name || !!idleAct.name || spin.playing || stomp.playing ||
+    walker.active || actionFade.active || now < talkingUntil || now < blinkUntil ||
+    !loaderEl.hidden
+  );
+}
+
+let lastDrawAt = 0;
 
 function tick() {
   requestAnimationFrame(tick);
+  // 窗口被最小化/隐藏时不做任何 GPU 工作；并把时钟吃掉，回来时动画不会跳
+  if (document.hidden) {
+    clock.getDelta();
+    return;
+  }
+  const now = performance.now();
+  const interval = isBusyFrame(now) ? 1000 / 60 : 1000 / 30;
+  if (now - lastDrawAt < interval - 1.5) return;
+  lastDrawAt = now;
+  flushPendingIgnore();
   const dt = Math.min(clock.getDelta(), 0.05);
   const t = clock.getElapsedTime();
-  const now = performance.now();
+  // 推进被打断动作的淡出，必须早于下面任何 withFade
+  actionFade.tick(dt);
 
   if (mesh) {
+    visits.tick(now, sleep.forceIdleMs ?? now - lastInteract);
     const cur = activeEmotion(now);
     const pose = EMOTION_POSE[cur.name] || {};
-    const idleMotion = sampleIdleMotion(t);
+    // 打瞌睡 / 睡觉：状态由"多久没互动"决定，姿态按 blend 叠在待机呼吸上
+    updateSleep(now, dt);
+    const idleMotion = sampleRestMotion(t, sleep.blend);
+    lastRest = { breath: idleMotion.breath, headX: idleMotion.headX, centerY: idleMotion.centerY };
     const stompProgress = stomp.playing
       ? Math.min(1, (now - stomp.start) / stomp.duration)
       : 1;
-    const stompMotion = sampleStompMotion(stompProgress);
+    const stompMotion = withFade(sampleStompPose(stompProgress), "stomp");
     if (stomp.playing && stompProgress >= 1) stomp.playing = false;
     const actProgress = bodyAct.name
       ? Math.min(1, (now - bodyAct.start) / Math.max(1, bodyAct.duration))
       : 1;
-    const actMotion = bodyAct.name
+    // activeAct = 只在播的那条曲线。handW 和手位偏移必须用它：
+    // actMotion 已经混进了残影，拿它算权重会把带淡出的量算两遍。
+    const activeAct = bodyAct.name
       ? bodyMotion(bodyAct.name, actProgress) || BODY_REST
       : BODY_REST;
+    // 待机微动作加到同一条加性通道上（它没有 handW，所以不影响手位 IK）
+    const idleNow = updateIdleMotion(now);
+    const actMotion = withFade(idleNow ? addMotion(activeAct, idleNow) : activeAct, "body");
     if (bodyAct.name && actProgress >= 1) bodyAct.name = "";
     const walkMotion = updateWalking(now, dt);
     const pk = 1 - Math.exp(-dt * 8);
@@ -1736,192 +2283,92 @@ function tick() {
     poseCur.headZ += ((pose.headZ || 0) - poseCur.headZ) * pk;
     poseCur.upperX += ((pose.upperX || 0) - poseCur.upperX) * pk;
     poseCur.bounce += ((pose.bounce || 0) - poseCur.bounce) * pk;
-    poseCur.armR += ((pose.armR || 0) - poseCur.armR) * pk;
-    poseCur.armL += ((pose.armL || 0) - poseCur.armL) * pk;
-    poseCur.elbow += ((pose.elbow || 0) - poseCur.elbow) * pk;
+    const ownArms = cur.ownArms || gestureControlsArms(gesture.name);
+    poseCur.armR += ((ownArms ? 0 : pose.armR || 0) - poseCur.armR) * pk;
+    poseCur.armL += ((ownArms ? 0 : pose.armL || 0) - poseCur.armL) * pk;
+    poseCur.elbow += ((ownArms ? 0 : pose.elbow || 0) - poseCur.elbow) * pk;
 
-    const head = bone("頭") || bone("头") || bone("Head");
-    const neck = bone("首");
-    const upper = bone("上半身");
-    const center = bone("センター") || bone("センター2");
-    const armR = bone("右腕D");
-    const armL = bone("左腕D");
-    const elbowR = bone("右ひじD");
-    const elbowL = bone("左ひじD");
-    const shoulderR = bone("右肩D");
-    const shoulderL = bone("左肩D");
-    // The bundled PMX variants skin their visible leg vertices to D-bones.
-    const legR = boneAny("右足D", "右足", "右腿", "RightLeg");
-    const legL = boneAny("左足D", "左足", "左腿", "LeftLeg");
-    const kneeR = boneAny("右ひざD", "右ひざ", "右膝", "RightKnee");
-    const kneeL = boneAny("左ひざD", "左ひざ", "左膝", "LeftKnee");
-    const ankleR = boneAny("右足首D", "右足首", "右脚踝", "RightAnkle");
-    const ankleL = boneAny("左足首D", "左足首", "左脚踝", "LeftAnkle");
-
-    const spinMotion = updateSpin(now);
+    const spinMotion = withFade(updateSpin(now), "spin");
     // 转圈被中断后朝向继续转回正面，而不是硬切回 0
     if (!spin.playing && Math.abs(spin.yaw) > 1e-4) {
       spin.yaw *= Math.exp(-dt * 7);
       if (Math.abs(spin.yaw) < 1e-4) spin.yaw = 0;
     }
     if (!spin.playing && mesh) mesh.rotation.y = walker.facingYaw + spin.yaw;
-    const lookTargetY = (hoverSolid || dragging) && !spin.playing ? lastPointer.nx * 0.38 : 0;
-    const lookTargetX = (hoverSolid || dragging) && !spin.playing ? lastPointer.ny * -0.16 : 0;
+    // 悬停/拖动时看光标本身；否则看主进程送来的全局光标方向（视线跟随）
+    const pointerDriven = hoverSolid || dragging;
+    const gazeX = pointerDriven ? lastPointer.nx : gaze.nx;
+    const gazeY = pointerDriven ? lastPointer.ny : gaze.ny;
+    // 睡着的时候不追光标：闭着眼睛还跟着鼠标转头，一眼就出戏
+    const gazeAwake = 1 - Math.min(1, sleep.blend);
+    const lookTargetY = !spin.playing ? gazeX * 0.38 * gazeAwake * (1 - (walker.brisk ? .56 * walker.blend : 0)) : 0;
+    const lookTargetX = !spin.playing ? gazeY * -0.16 * gazeAwake : 0;
     const lk = 1 - Math.exp(-dt * 6);
     look.y += (lookTargetY - look.y) * lk;
     look.x += (lookTargetX - look.x) * lk;
 
     // 手势进度：使用带缓入、停留和回收的动作曲线。
-    let gEnv = 0;
     let gSpec = null;
-    let gestureMotion = GESTURE_REST;
+    let gestureProgress = 0;
+    // activeGesture 只含正在播的那条曲线；IK 手位偏移必须用它，免得和残影叠加算两遍。
+    let activeGesture = GESTURE_REST;
     if (gesture.name && now < gesture.start + gesture.duration) {
       gSpec = gesture.name;
-      const gp = Math.max(0, Math.min(1, (now - gesture.start) / gesture.duration));
-      const sampled = sampleGestureMotion(gesture.name, gp);
+      gestureProgress = Math.max(0, Math.min(1, (now - gesture.start) / gesture.duration));
+      const sampled = currentGesture(gestureProgress);
       if (sampled) {
-        gestureMotion = sampled;
-        gEnv = sampled.weight;
+        activeGesture = sampled;
       }
     } else if (gesture.name) {
+      // 只在完整回抱收手时决定是否送飞吻。被拖动、换动作或婉拒时不留延迟任务。
+      const hugged = !!gesture.reply;
       gesture.name = "";
-    }
-
-    const lower = bone("下半身");
-    if (upper) {
-      upper.rotation.z = idleMotion.bodyZ + spinMotion.bodyX + gestureMotion.bodyZ + walkMotion.bodyZ + stompMotion.bodyZ + actMotion.bodyZ;
-      upper.rotation.x = idleMotion.breath + idleMotion.bodyX + poseCur.upperX + spinMotion.bodyZ + walkMotion.bodyX + stompMotion.bodyX + (gestureMotion.bodyX || 0) + (actMotion.bodyX || 0) + stompMotion.impact * 0.025 + actMotion.impact * 0.025;
-      upper.rotation.y = (walkMotion.upperY || 0) + (stompMotion.upperY || 0) + (actMotion.upperY || 0);
-    }
-    if (lower) lower.rotation.y = (walkMotion.lowerY || 0) + (stompMotion.lowerY || 0) + (actMotion.lowerY || 0);
-    if (head) {
-      head.rotation.y = idleMotion.headY + look.y + poseCur.headY + (gestureMotion.headY || 0) + (walkMotion.headY || 0) + (actMotion.headY || 0) + walker.glanceY;
-      head.rotation.z = idleMotion.headZ + poseCur.headZ + spinMotion.bodyX * 0.45 + gestureMotion.headZ + stompMotion.headZ + (actMotion.headZ || 0);
-      head.rotation.x = idleMotion.headX + look.x + poseCur.headX + gestureMotion.headX + stompMotion.headX + (walkMotion.headX || 0) + (actMotion.headX || 0);
-    }
-    if (neck) neck.rotation.x = idleMotion.breath * 0.6 + look.x * 0.35 + gestureMotion.headX * 0.3;
-
-    // 基础手臂姿态（情绪抬手 / 转圈张臂 / 空闲甩胳膊 / 跳跃张臂）
-    const armOpen = Math.max(spinMotion.armOpen || 0, actMotion.armOpen || 0);
-    const raiseR = Math.max(poseCur.armR, armOpen * 0.82);
-    const raiseL = Math.max(poseCur.armL, armOpen * 0.82);
-    const talkDamp = now < talkingUntil ? 0.2 : 1;
-    const swingDamp = 1 - Math.min(1, ((raiseR + raiseL) / 2) * 1.5);
-    // 站立时手臂自然下垂（MMD A-pose 张得太开，像"飞机手"）；转圈张臂时让位给 armOpen
-    const armDrop = 0.62 * (1 - armOpen);
-    const baseArmR = {
-      x: idleMotion.armR * talkDamp * swingDamp + idleMotion.breath * 0.6 + walkMotion.armR + stompMotion.armR + (actMotion.armR || 0),
-      y: 0,
-      z: -raiseR * 1.15 + armDrop + (actMotion.armZR || 0),
-    };
-    const baseArmL = {
-      x: idleMotion.armL * talkDamp * swingDamp + idleMotion.breath * 0.6 + walkMotion.armL + stompMotion.armL + (actMotion.armL || 0),
-      y: 0,
-      z: raiseL * 1.15 - armDrop + (actMotion.armZL || 0),
-    };
-    const baseElbowR = { x: -poseCur.elbow - armOpen * 0.25 - (walkMotion.elbowR || 0) - (actMotion.elbowR || 0), y: 0, z: 0 };
-    const baseElbowL = { x: -poseCur.elbow - armOpen * 0.25 - (walkMotion.elbowL || 0) - (actMotion.elbowL || 0), y: 0, z: 0 };
-
-    const blendPose = (base, target, weight) => {
-      if (!target || weight <= 0) return base;
-      return {
-        x: base.x * (1 - weight) + target.x * weight,
-        y: base.y * (1 - weight) + target.y * weight,
-        z: base.z * (1 - weight) + target.z * weight,
-      };
-    };
-
-    const activeArmR = baseArmR;
-    const activeArmL = baseArmL;
-    const activeElbowR = baseElbowR;
-    const activeElbowL = baseElbowL;
-
-    // 手势目标（运行时由 IK 从目标点反解出角度）
-    let gArmR = null, gArmL = null, gElbowR = null, gElbowL = null;
-    if (gSpec && gEnv > 0.001) {
-      const solved = resolveGesture(gSpec, gestureMotion);
-      if (solved.R) {
-        gArmR = { x: solved.R.upper.x, y: solved.R.upper.y, z: solved.R.upper.z };
-        gElbowR = { x: solved.R.elbow.x, y: solved.R.elbow.y, z: solved.R.elbow.z };
-      }
-      if (solved.L) {
-        gArmL = { x: solved.L.upper.x, y: solved.L.upper.y, z: solved.L.upper.z };
-        gElbowL = { x: solved.L.elbow.x, y: solved.L.elbow.y, z: solved.L.elbow.z };
+      gesture.reply = null;
+      gesture.inviting = false;
+      if (hugged && !document.hidden && !dragging && !chatBusy && !chatOpen && !pendingOutfit &&
+          !menuOpen && !actionMenuOpen && !outfitMenuOpen &&
+          Math.random() < kissChance(readSave(), companion) && startGesture("blowKiss")) {
+        const kiss = actionById("blowKiss");
+        setEmotion(kiss.emotion, gesture.duration, 1, false);
+        showBubble(kiss.line, 2250);
       }
     }
-    // 身体动作（跳/舞）也能定手位：权重来自曲线的 handW，和手势 IK 走同一条混合链
-    const handSpec = bodyAct.name ? bodyHands(bodyAct.name) : null;
-    const handW = handSpec ? Math.max(0, Math.min(1, actMotion.handW || 0)) : 0;
-    let bArmR = null, bArmL = null, bElbowR = null, bElbowL = null;
-    if (handSpec && handW > 0.001) {
-      const solved = resolveHands(handSpec, {
-        targetYOffset: actMotion.handDY || 0,
-        targetZOffset: actMotion.handDZ || 0,
-      });
-      if (solved.R) {
-        bArmR = { x: solved.R.upper.x, y: solved.R.upper.y, z: solved.R.upper.z };
-        bElbowR = { x: solved.R.elbow.x, y: solved.R.elbow.y, z: solved.R.elbow.z };
-      }
-      if (solved.L) {
-        bArmL = { x: solved.L.upper.x, y: solved.L.upper.y, z: solved.L.upper.z };
-        bElbowL = { x: solved.L.elbow.x, y: solved.L.elbow.y, z: solved.L.elbow.z };
-      }
-    }
+    // 加性通道（头/躯干/肩）用混合后的版本：正在播的 + 被打断的残影
+    const gestureMotion = withFade(activeGesture, "gesture");
+    // 手抬到脸附近时减少鼠标对头部的牵引，回位后再恢复。
+    const nearFace = name => name === "peekaboo" || name === "highFive" ||
+      name === "blowKiss" || name === "askHug" || name === "rubEyes" ||
+      name === "askPat" || name === "askFish" || name === "careJoy" ||
+      name === "kittenPaws" || name === "pinkyPromise" || name === "twinkle" ||
+      name === "touchFace" || name === "peace" || name === "hairTuck" ||
+      name === "singleHeart" || name === "doubleHeart";
+    const fading = actionFade.get("gesture");
+    const follow = 1 - 0.9 * Math.sqrt(Math.max(bodyAct.name === "sneeze" ? activeAct.handW || 0 : 0,
+      nearFace(gSpec) ? activeGesture.weight : 0,
+      nearFace(fading?.spec?.name) ? fading.weight * fading.motion.weight : 0));
 
-    // 依次混合：基础姿态 → 身体动作手位 → 手势 IK
-    const mix = (base, body, gesture) => {
-      const withBody = blendPose(base, body, handW);
-      return blendPose(withBody, gesture, gEnv);
-    };
-
-    if (armR) {
-      const r = mix(activeArmR, bArmR, gArmR);
-      armR.rotation.x = r.x; armR.rotation.y = r.y; armR.rotation.z = r.z;
+    applyMotionPose(mesh, {
+      idle: idleMotion, spin: spinMotion, stomp: stompMotion, walk: walkMotion,
+      body: actMotion, activeBody: activeAct, bodyName: bodyAct.name,
+      gesture: gestureMotion, activeGesture, gestureName: gSpec, gestureProgress,
+      walkWeight: walker.blend, fade: actionFade, facing: walker.facingYaw + spin.yaw,
+      time: t, expression: poseCur, talking: now < talkingUntil,
+      look: { x: look.x * follow, y: (look.y + walker.glanceY) * follow },
+    });
+    applyEmotionMorphs(now, t, gestureMotion, spinMotion, actMotion);
+    if (actMotion.eyeClose > 0) {
+      for (const name of ["まばたき", "眨眼", "blink"]) wantMorph(name, actMotion.eyeClose);
     }
-    if (armL) {
-      const r = mix(activeArmL, bArmL, gArmL);
-      armL.rotation.x = r.x; armL.rotation.y = r.y; armL.rotation.z = r.z;
-    }
-    if (elbowR) {
-      const r = mix(activeElbowR, bElbowR, gElbowR);
-      elbowR.rotation.x = r.x; elbowR.rotation.y = r.y; elbowR.rotation.z = r.z;
-    }
-    if (elbowL) {
-      const r = mix(activeElbowL, bElbowL, gElbowL);
-      elbowL.rotation.x = r.x; elbowL.rotation.y = r.y; elbowL.rotation.z = r.z;
-    }
-    if (shoulderR) {
-      shoulderR.rotation.z = -spinMotion.armOpen * 0.1 - (gestureMotion.shoulderR || 0) - (actMotion.shoulderR || 0);
-    }
-    if (shoulderL) {
-      shoulderL.rotation.z = spinMotion.armOpen * 0.1 + (gestureMotion.shoulderL || 0) + (actMotion.shoulderL || 0);
-    }
-    if (legR) {
-      legR.rotation.x = walkMotion.legR + stompMotion.legR + (spinMotion.legR || 0) + (actMotion.legR || 0);
-      legR.rotation.z = walkMotion.legRZ + stompMotion.legRZ + (spinMotion.legRZ || 0) + (actMotion.legRZ || 0);
-      setLegBoneOffset(legR, walkMotion.legRX + stompMotion.legRX + (actMotion.legRX || 0), walkMotion.legRY + stompMotion.legRY + (actMotion.legRY || 0));
-    }
-    if (legL) {
-      legL.rotation.x = walkMotion.legL + stompMotion.legL + (spinMotion.legL || 0) + (actMotion.legL || 0);
-      legL.rotation.z = walkMotion.legLZ + stompMotion.legLZ + (actMotion.legLZ || 0);
-      setLegBoneOffset(legL, walkMotion.legLX + stompMotion.legLX + (actMotion.legLX || 0), walkMotion.legLY + stompMotion.legLY + (actMotion.legLY || 0));
-    }
-    if (kneeR) kneeR.rotation.x = walkMotion.kneeR + stompMotion.kneeR + (spinMotion.kneeR || 0) + (actMotion.kneeR || 0);
-    if (kneeL) kneeL.rotation.x = walkMotion.kneeL + stompMotion.kneeL + (spinMotion.kneeL || 0) + (actMotion.kneeL || 0);
-    if (ankleR) ankleR.rotation.x = walkMotion.footR + stompMotion.footR + (spinMotion.footR || 0) + (actMotion.footR || 0);
-    if (ankleL) ankleL.rotation.x = walkMotion.footL + stompMotion.footL + (spinMotion.footL || 0) + (actMotion.footL || 0);
-
-    if (center) {
-      const emotionBounce = poseCur.bounce * Math.max(0, Math.sin(t * 5.6)) ** 2 * 0.1;
-      const bounce = idleMotion.centerY + emotionBounce + spinMotion.centerY + walkMotion.centerY + stompMotion.centerY + (actMotion.centerY || 0);
-      center.position.y = bounce;
-      center.position.x = walkMotion.centerX + stompMotion.centerX + (actMotion.centerX || 0);
-    }
-
-    applyEmotionMorphs(now, t);
     flushMorphs(dt);
 
-    mesh.skeleton.bones.forEach((b) => b.updateMatrixWorld());
+    // 头发跟随：读这一帧"头转多快"，给头发骨骼加一点滞后和回弹
+    if (secondaryRig && secondaryRig.enabled) {
+      // 转圈：全程完全不动会像整颗头焊死，留一点拖尾；转完 300ms 内收住不回弹
+      if (spin.playing) spinDriveUntil = now + 300;
+      const drive = spin.playing ? 0.35 : now < spinDriveUntil ? 0 : 1;
+      secondaryRig.update(dt, drive);
+      mesh.updateMatrixWorld(true);
+    }
   }
 
   renderer.setRenderTarget(colorTarget);
@@ -1933,6 +2380,12 @@ function tick() {
   renderer.setClearColor(0x000000, 0);
   renderer.clear();
   renderer.render(quadScene, quadCam);
+
+  // 同一张抠像再画进 256² 的 mask，给 pointermove 做命中检测
+  renderer.setRenderTarget(maskTarget);
+  renderer.clear();
+  renderer.render(quadScene, quadCam);
+  renderer.setRenderTarget(null);
 }
 
 window.addEventListener("resize", () => {
@@ -1941,30 +2394,128 @@ window.addEventListener("resize", () => {
 resizeTargets();
 
 setLoaderStatus("正在检查小菲的模型喵…");
+// QA 用（tools/qa-fade.js 会在隐藏窗口里逐帧读）：把关键骨骼的当前旋转和
+// 淡出层状态暴露成只读快照，用来判断"打断动作的那一帧有没有跳变"。只读，无副作用。
+globalThis.__petDebug = () => {
+  const pick = (b) => (b ? { x: b.rotation.x, y: b.rotation.y, z: b.rotation.z } : null);
+  const fades = [];
+  for (const slot of ["body", "gesture", "spin", "stomp"]) {
+    const residual = actionFade.get(slot);
+    if (residual) fades.push({ slot, weight: residual.weight, spec: residual.spec });
+  }
+  return {
+    build: BUILD_STAMP,
+    visit: { phase: visits.current?.phase || null, requested: visits.asking()?.type || null,
+      due: visits.due, offset: visits.current?.offset || 0, brisk: walker.brisk, blend: walker.blend },
+    outfit: OUTFITS[outfitIndex]?.id,
+    model: currentPmxKey,
+    outfitLoading: pendingOutfit?.id || null,
+    rig: rigReport,
+    emotion: activeEmotion(performance.now()).name,
+    idle: idleAct.name || null,
+    armL: pick(bone("左腕D")),
+    armR: pick(bone("右腕D")),
+    elbowR: pick(bone("右ひじD")),
+    head: pick(bone("頭")),
+    gesture: gesture.name || null,
+    hugging: Boolean(gesture.reply),
+    pout: morphCurrent["う"] || 0,
+    wink: morphCurrent["ウィンク"] || 0,
+    action: bodyAct.name || null,
+    fades,
+    // 打瞌睡 / 睡觉：stage 是算出来的状态，blend 是它实际作用在姿态和眼皮上的权重
+    micro: microCount,
+    // 待机/睡意混合后的通道：headX 睡着是 0.12~0.24，醒着是 ±0.018
+    rest: lastRest,
+    sleep: {
+      stage: sleep.stage,
+      blend: sleep.blend,
+      eyesShut: eyeCloseAmount(sleep.blend),
+      // 真正写进 morph 的眨眼权重：眼皮是不是"真的"闭上了，看这个而不是看 blend
+      blink: Math.max(
+        morphCurrent["まばたき"] || 0,
+        morphCurrent["眨眼"] || 0,
+        morphCurrent["blink"] || 0
+      ),
+      idleMs: sleep.forceIdleMs != null ? sleep.forceIdleMs : performance.now() - lastInteract,
+    },
+  };
+};
+
+// QA 用：伪造"已经放了多少毫秒没人理"。传 null 取消伪造，回到真实计时。
+globalThis.__petDebug.setIdleMs = (ms) => {
+  sleep.forceIdleMs = ms == null ? null : Math.max(0, Number(ms) || 0);
+  return sleep.forceIdleMs;
+};
+
+// QA 用：直接触发一次"点击"，用来端到端验证连点升级时的台词不会叠
+globalThis.__petDebug.tap = () => {
+  onTap();
+  return true;
+};
+
+// QA 用：强制立刻播一段待机微动作（tools/qa-idle.js 会逐个截图）
+globalThis.__petDebug.forceIdle = (name) => startIdleMotion(name);
+
+textureLoadErrors.clear();
 setLoaderProgress(0);
 pmxLoader.load(
   BASE_PMX,
   (object) => {
-    meshCache.set("1883", object);
-    bindMesh(object, "1883");
-    baseClothMap = originalClothMap;
-    if (!clothMats.length) console.warn("taffy: no cloth materials found, outfits disabled");
-    const usedMorphs = new Set(["まばたき", "眨眼", "blink", "口", "上", "下", ...VISEMES]);
-    for (const spec of Object.values(EMOTIONS)) {
-      for (const name of Object.keys(spec.morphs)) usedMorphs.add(name);
-    }
-    const missing = [...usedMorphs].filter((n) => morphIndex[n] == null);
-    if (missing.length) console.warn("taffy missing morphs", missing);
+    bindMesh(prepareHands(object), "1883");
+    if (!clothMaterials(object).length) console.warn("taffy: no cloth materials found, outfits disabled");
+    // 表情 morph 自检：和骨骼一样，缺了是**静默失效**（脸不动、不报错）。
+    // 基础 morph 是分功能的，情绪 morph 按 EMOTIONS 表逐个表情检查。
+    const morphReport = morphRigReport(
+      [...BASE_MORPH_GROUPS, ...emotionMorphGroups(EMOTIONS)],
+      Object.keys(morphIndex)
+    );
+    rigReport = { ...rigReport, morph: morphReport };
 
-    refreshExtraOutfits().then(() => {
-      let savedOutfit = 0;
-      try {
-        const sid = localStorage.getItem("taffy-outfit");
-        const found = OUTFITS.findIndex((o) => o.id === sid);
-        if (found >= 0) savedOutfit = found;
-      } catch {}
-      if (savedOutfit !== 0) applyOutfit(savedOutfit, false);
-    });
+    // 贴图自检：换装时路径对不上会变成白模，不报错但一眼就不对。
+    // 贴图是异步解出来的（模型回调时图片可能还在飞），所以轮询等到齐再判。
+    const materials = (Array.isArray(object.material) ? object.material : [object.material]).filter(
+      Boolean
+    );
+    const checkTextures = (attempt) => {
+      // 最多等 6 秒；等不到就按当时的状态判，宁可报错也不要静默
+      if (!texturesSettled(materials) && attempt < 60) {
+        setTimeout(() => checkTextures(attempt + 1), 100);
+        return;
+      }
+      const infos = materials.map(materialInfo);
+      const texReport = textureReport(infos);
+      const matReport = materialReport(infos);
+      const loadReport = textureLoadErrors.report();
+      const texture = { ...texReport, loadOk: loadReport.ok, failedUrls: loadReport.failed };
+      rigReport = { ...rigReport, texture, material: matReport };
+      if (!matReport.ok) {
+        console.warn(
+          "taffy: 材质参数不可用（渲染会坏） ——\n  " + matReport.unreadable.join("\n  ")
+        );
+      }
+      if (!texture.ok || !texture.loadOk) {
+        const lines = [
+          ...texture.broken.map((n) => "贴图没加载出来：" + n),
+          ...texture.failedUrls.map((u) => "贴图请求失败：" + u),
+        ];
+        console.warn("taffy: 贴图有问题（会变白模） ——\n  " + lines.join("\n  "));
+      }
+    };
+    checkTextures(0);
+    if (morphReport.missingOptional.length) {
+      console.info(
+        "taffy: 表情 morph 不全（效果打折） ——\n  " + morphReport.missingOptional.join("\n  ")
+      );
+    }
+    if (morphReport.missingCritical.length) {
+      console.warn(
+        "taffy: 表情 morph 缺失，以下功能会失效 ——\n  " + morphReport.missingCritical.join("\n  ")
+      );
+    }
+
+    // 音效素材很小（总共 126KB），模型起来后直接预载
+    preloadSounds();
   },
   undefined,
   (err) => {
