@@ -1,11 +1,11 @@
 # 1.0.0–1.0.2 客户端会请求：
 # https://gitee.com/tangguotang/eternal-nest-taffy-pet-table/raw/master/updates/latest.yml
 # 发新版时同步改 version / url / sha512 / size。安装包仍托管在 GitHub Releases。
-version: 1.0.11
+version: 1.0.12
 files:
-  - url: https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.11/Taffy-Desktop-Pet-Setup-1.0.11.exe
-    sha512: 43ZImqkRsl796bk+l3snmduPceIjA7ETTIxKolSHqPDK6NbPsABSyqedsTelUFTRnZSK2xO8Be3xDiUfUIYfMw==
-    size: 149588250
-path: Taffy-Desktop-Pet-Setup-1.0.11.exe
-sha512: 43ZImqkRsl796bk+l3snmduPceIjA7ETTIxKolSHqPDK6NbPsABSyqedsTelUFTRnZSK2xO8Be3xDiUfUIYfMw==
-releaseDate: '2026-11-09T01:23:25.347Z'
+  - url: https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.12/Taffy-Desktop-Pet-Setup-1.0.12.exe
+    sha512: Yr8Fz3iCptzaMApqCXl1ME45txPMVcK6ofDJ+/2a4J5JcxG/3Fp+EOxCuZ9smOaYWBtIEdZAtyBYe2Vol+C99g==
+    size: 148226282
+path: Taffy-Desktop-Pet-Setup-1.0.12.exe
+sha512: Yr8Fz3iCptzaMApqCXl1ME45txPMVcK6ofDJ+/2a4J5JcxG/3Fp+EOxCuZ9smOaYWBtIEdZAtyBYe2Vol+C99g==
+releaseDate: '2026-12-19T07:10:32.965Z'

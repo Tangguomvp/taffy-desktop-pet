@@ -190,18 +190,21 @@ function resolveArtifact(version, dryRun) {
 }
 
 // ---------- 更新源 / README ----------
-function renderLatestYml(version, sha512, size) {
+function renderLatestYml(version, sha512, size, githubAsset = false) {
   const file = path.join(CLONE, "updates", "latest.yml");
   const old = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   const eol = old.includes("\r\n") ? "\r\n" : "\n";
   const keep = old
     ? old.split(/\r?\n/).filter((line) => line.startsWith("#")).join(eol)
     : "# 发新版时同步改 version / url / sha512 / size。安装包托管在 GitHub Releases。";
+  // GitHubProvider 会拼接 /releases/download/<tag>/；Gitee 的通用源需要绝对地址。
+  const url = githubAsset ? ASSET(version)
+    : "https://github.com/" + GH.owner + "/" + GH.repo + "/releases/download/v" + version + "/" + ASSET(version);
   return [
-    keep,
+    ...(githubAsset ? [] : [keep]),
     "version: " + version,
     "files:",
-    "  - url: https://github.com/" + GH.owner + "/" + GH.repo + "/releases/download/v" + version + "/" + ASSET(version),
+    "  - url: " + url,
     "    sha512: " + sha512,
     "    size: " + size,
     "path: " + ASSET(version),
@@ -414,7 +417,7 @@ function uploadAsset(releaseId, file, name) {
   execFileSync(
     "curl.exe",
     [
-      "-sS", "--noproxy", "*", "-X", "POST",
+      "-fsS", "--noproxy", "*", "-X", "POST",
       "-H", "Authorization: token " + token,
       "-H", "Content-Type: application/octet-stream",
       "--data-binary", "@" + file,
@@ -483,6 +486,10 @@ async function publishExistingDraft(tagArg, opts) {
   const version = tag.replace(/^v/, "");
   step("放行 " + tag);
   let release = await findGithubRelease(tag);
+  if (opts.dryRun) {
+    log("   dry-run: 核对草稿和附件后再发布，更新三条下载源及 README。");
+    return;
+  }
   if (release.draft) {
     await ghApi("/repos/" + GH.owner + "/" + GH.repo + "/releases/" + release.id, {
       method: "PATCH",
@@ -506,12 +513,8 @@ async function publishExistingDraft(tagArg, opts) {
   if (!sha512 || !size) die("latest.yml 里解析不到 sha512/size");
   log("   sha512/size 取自 Release 资源：" + size + " 字节");
 
-  const prevVersion = (yml.match(/version:\s*(\S+)/) || [])[1] || version;
-  if (opts.dryRun) {
-    log("   dry-run: 会更新 updates/latest.yml 与 README 并提交推送；Gitee Release 若缺失会创建");
-    return;
-  }
   writeText(path.join(CLONE, "updates", "latest.yml"), renderLatestYml(version, sha512, size));
+  writeMirrorFeeds(version, sha512, size);
   writeText(path.join(CLONE, "README.md"), renderReadme(version, previousVersionOf(version), true));
   await createGiteeRelease(version, releaseNotes(version, opts));
   commitAndPush(version, true, opts.skipPush, false);
@@ -564,7 +567,7 @@ async function main() {
   if (!opts.dryRun) {
     fs.mkdirSync(tmpDir, { recursive: true });
     fs.copyFileSync(artifact, tmpExe);
-    writeText(tmpYml, renderLatestYml(version, sha512, size));
+    writeText(tmpYml, renderLatestYml(version, sha512, size, true));
   }
 
   step("更新 README" + (publishing ? " 与更新源" : "（草稿模式不动更新源）"));

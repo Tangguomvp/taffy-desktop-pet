@@ -135,10 +135,10 @@
 
 | 版本 | 说明 | 下载 |
 | --- | --- | --- |
-| v1.0.11 | 最新版 | [Taffy-Desktop-Pet-Setup-1.0.11.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.11/Taffy-Desktop-Pet-Setup-1.0.11.exe) |
-| v1.0.10 | 上一版 | [Taffy-Desktop-Pet-Setup-1.0.10.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.10/Taffy-Desktop-Pet-Setup-1.0.10.exe) |
+| v1.0.12 | 最新版 | [Taffy-Desktop-Pet-Setup-1.0.12.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.12/Taffy-Desktop-Pet-Setup-1.0.12.exe) |
+| v1.0.11 | 上一版 | [Taffy-Desktop-Pet-Setup-1.0.11.exe](https://github.com/Tangguomvp/taffy-desktop-pet/releases/download/v1.0.11/Taffy-Desktop-Pet-Setup-1.0.11.exe) |
 
-> 主动求抱、回吻和困时揉眼已合入 main。现有安装包仍为 v1.0.11，体验新功能请下载 main 分支源码并运行 start.bat。
+> v1.0.12 新增主动求抱、回吻和困时揉眼。可在「设置 → 玩法设置」分别调节，旧版用户也可以从设置里检查更新。
 
 ## 使用
 
