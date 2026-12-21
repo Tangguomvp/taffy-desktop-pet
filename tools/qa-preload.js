@@ -4,10 +4,11 @@ const noop = () => {};
 const off = () => () => {};
 const commandListeners = [];
 const settingsListeners = [];
-let visitDx = null, travel = 0;
+let visitDx = null, travel = 0, docked = false;
 contextBridge.exposeInMainWorld("__qaVisits", {
   route: dx => { visitDx = dx; },
   x: () => travel,
+  seated: () => docked,
   mode: visitMode => settingsListeners.forEach(cb => cb({visitMode})),
   settings: patch => settingsListeners.forEach(cb => cb(patch)),
 });
@@ -15,8 +16,7 @@ contextBridge.exposeInMainWorld("__qaVisits", {
 contextBridge.exposeInMainWorld("pet", {
   ignoreMouse: noop,
   moveBy: noop,
-  startDrag: noop,
-  endDrag: noop,
+  seatDock: active => { docked = active; },
   loaderDone: noop,
   setSize: noop,
   setApiKey: noop,

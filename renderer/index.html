@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data: file:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'" />
   <title>永雏塔菲桌宠</title>
   <link rel="stylesheet" href="./style.css" />
+  <link rel="stylesheet" href="./magic-trail.css" />
   <script type="importmap">
   {
     "imports": {
@@ -18,12 +19,26 @@
   <div id="stage"></div>
   <div id="loader" role="status" aria-live="polite">
     <div class="loader-card">
-      <div class="clover" aria-hidden="true">♣<span class="spark sp1">✦</span><span class="spark sp2">✦</span><span class="spark sp3">✧</span></div>
+      <div class="clover" aria-hidden="true">
+        <svg width="38" height="38" viewBox="0 0 40 40" fill="currentColor">
+          <path d="M17.5 24C16 37 1 32 1 23a9 9 0 0 1 12-8 9 9 0 1 1 14 0 9 9 0 0 1 12 8c0 9-15 14-16.5 1 .2 6 2 10 5.5 13H12c3.5-3 5.3-7 5.5-13Z"/>
+          <path d="M15 9q.8-3.6 4.5-4" stroke="#fff3ed" stroke-width="2" stroke-linecap="round" fill="none"/>
+        </svg>
+        <span class="spark sp1">✦</span><span class="spark sp2">✦</span><span class="spark sp3">✧</span>
+      </div>
       <p class="loader-text">小菲正在钻出来喵<span class="dots" aria-hidden="true"><i></i><i></i><i></i></span></p>
       <div class="loader-progress indeterminate" aria-hidden="true"><div class="loader-progress-fill"></div></div>
       <p class="loader-status"></p>
+      <div class="loader-grip" aria-hidden="true">
+        <svg width="14" height="10" viewBox="0 0 14 10" fill="currentColor">
+          <circle cx="2" cy="2.5" r="1.4"/><circle cx="7" cy="2.5" r="1.4"/><circle cx="12" cy="2.5" r="1.4"/>
+          <circle cx="2" cy="7.5" r="1.4"/><circle cx="7" cy="7.5" r="1.4"/><circle cx="12" cy="7.5" r="1.4"/>
+        </svg>
+        <span>按住卡片拖动</span><span>松开即可放下</span>
+      </div>
     </div>
   </div>
+  <div id="handHint" hidden aria-hidden="true"></div>
   <div id="bubble" hidden></div>
   <div id="wish" hidden role="group" aria-label="小菲的心愿">
     <div><span aria-live="polite" id="wishLine"></span></div>
@@ -38,9 +53,18 @@
     <button id="chatSend">发送</button>
     <button id="chatClose" title="关闭输入框">×</button>
   </div>
+  <div id="focusPill" hidden></div>
+  <div id="dayToast" role="status" hidden></div>
   <div id="menu" hidden>
+    <div id="dayTools">
+      <button data-act="day-draw" title="画给小菲">画画</button>
+      <button data-act="day-photo" title="小菲拍立得">拍照</button>
+      <button data-act="day-focus">专注</button>
+    </div>
+    <button data-act="day">日常小屋</button>
     <button data-act="play">陪小菲玩</button>
     <button data-act="feed">喂小鱼干</button>
+    <button data-act="companion">陪伴与回忆</button>
     <button data-act="chat">跟小菲说话</button>
     <button data-act="smaller">变小一点</button>
     <button data-act="bigger">变大一点</button>

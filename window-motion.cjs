@@ -22,4 +22,9 @@ function approachDistance(bounds, area, point) {
   return distance < 30 ? 0 : Math.sign(dx) * Math.floor(distance);
 }
 
-module.exports = { advanceWithinWorkArea, approachDistance };
+// 任务栏可能在任意显示器，工作区使用桌面逻辑像素，副屏原点可能为负。
+function seatY(bounds, area) {
+  return Math.round(area.y + Math.max(0, area.height - bounds.height));
+}
+
+module.exports = { advanceWithinWorkArea, approachDistance, seatY };

@@ -1,7 +1,14 @@
 import * as THREE from "three";
+import { createDayRoom } from "./day-room.mjs";
 import { SAVE_KEY, announceWish, createStrokeTracker, interact, parseSave, reaction, readSave } from "./play-state.mjs";
 import { pop } from "./play-fx.mjs";
 import { kissChance, stride, thanks } from "./affection.mjs";
+import { createSeat, createHold, followTarget, TOUCH_SCALE, HAND_DELAY } from "./companion-behavior.mjs";
+import { applySeatPose } from "./seat-pose.mjs";
+import { applyHandHold } from "./hand-hold.mjs";
+import { projectTouchZones, hitTouchZone } from "./touch-zones.mjs";
+import { createMind } from "./companion-mind.mjs";
+import { readMemories, remember, gameEvent } from "./companion-memory.mjs";
 import { playOptions } from "./play-options.mjs";
 import { createVisits } from "./visit-controller.mjs";
 import { MMDLoader } from "three/addons/loaders/MMDLoader.js";
@@ -145,26 +152,9 @@ let chatKeyMode = false;
 let chatHistory = [];
 let chatBusy = false;
 
-// 尺寸档位（从小到大），右键菜单"变大/变小"逐步切换
-const SIZE_STEPS = [
-  [200, 310],
-  [280, 430],
-  [360, 560],
-  [460, 720],
-];
-
-function currentSizeIndex() {
-  const w = window.innerWidth;
-  let best = 0;
-  let bestDist = Infinity;
-  SIZE_STEPS.forEach(([sw], i) => {
-    const d = Math.abs(sw - w);
-    if (d < bestDist) {
-      bestDist = d;
-      best = i;
-    }
-  });
-  return best;
+// 菜单的百分比与主进程 pet-scale.cjs 的 360px 基准一致。
+function menuScale() {
+  return Math.max(.5, Math.min(1.7, Math.round(window.innerWidth / 360 * 100) / 100));
 }
 
 const stage = document.getElementById("stage");
@@ -183,8 +173,6 @@ const loaderTextEl = loaderEl.querySelector("p");
 const loaderStatusEl = loaderEl.querySelector(".loader-status");
 const loaderProgressEl = loaderEl.querySelector(".loader-progress");
 const loaderProgressFillEl = loaderEl.querySelector(".loader-progress-fill");
-const loaderCardEl = loaderEl.querySelector(".loader-card");
-let loaderDragActive = false;
 
 function setLoaderStatus(text) {
   if (loaderStatusEl) loaderStatusEl.textContent = text || "";
@@ -198,15 +186,19 @@ function setLoaderProgress(ratio) {
 }
 
 function hideLoader() {
-  loaderDragActive = false;
   loaderEl.classList.add("fade-out");
-  setTimeout(() => {
+  setTimeout(async () => {
     loaderEl.hidden = true;
     loaderEl.classList.remove("fade-out");
-  }, 460);
-  // 先结束加载期跟随，再通知主进程关掉左键监视，避免松手后的过期按下把窗口粘到光标上
-  if (window.pet && typeof window.pet.endDrag === "function") window.pet.endDrag();
-  if (window.pet && typeof window.pet.loaderDone === "function") window.pet.loaderDone();
+    pendingIgnoreReady = false;
+    pendingButtons = 0;
+    const point = await window.pet.loaderPointer?.();
+    if (point && !pendingIgnoreReady) {
+      pendingIgnoreX = point.x;
+      pendingIgnoreY = point.y;
+      pendingIgnoreReady = true;
+    }
+  }, 420);
 }
 
 function setLoaderError(text) {
@@ -371,13 +363,16 @@ const textureLoadErrors = trackLoadErrors(loadManager);
 loadManager.onProgress = (url, loaded, total) => {
   if (total <= 0) return;
   setLoaderProgress(loaded / total);
-  setLoaderStatus(`正在加载小菲的宝贝 ${loaded}/${total} 喵…`);
+  setLoaderStatus(`正在加载  ${loaded} / ${total}`);
 };
-loadManager.onLoad = () => {
+loadManager.onLoad = async () => {
   setLoaderProgress(1);
   setLoaderStatus("马上就好喵！");
   if (petStarted || !mesh) return;
   petStarted = true;
+  // 松手前保持卡片和抓取位置稳定，避免在指针下突然变成小菲。
+  setLoaderStatus("准备好啦！");
+  await window.pet.loaderDone?.();
   wardrobe = createWardrobe({ base: mesh, loadModel, loadTexture, bind: bindMesh });
   restoreOutfit();
   hideLoader();
@@ -385,7 +380,7 @@ loadManager.onLoad = () => {
   visits.arm(lastInteract);
   scheduleAutoWalk(lastInteract);
   nextMicro = performance.now() / 1000 + 10 + Math.random() * 6;
-  speak("关注塔菲谢谢喵。", "happy", 2600);
+  speak(recordDay() || "关注塔菲谢谢喵。", "happy", 2600);
   tick();
 };
 const pmxLoader = new MMDLoader(loadManager);
@@ -463,10 +458,29 @@ let walkModeEnabled = readWalkMode();
 let sleep = { stage: "awake", blend: 0, forceIdleMs: null };
 const eyeRub = createEyeRub();
 let companion = playOptions();
+const seat = createSeat(), hand = createHold(), mind = createMind();
+const handHint = document.getElementById("handHint");
+let settingsReady = false, memoryDay = "", handCandidate = null, seatVisible = false;
+let offerAfter = 0;
+let lastDayCheck = 0, lastTouch = "", replaying = false;
+function recordDay() {
+  if (!settingsReady || !petStarted || !companion.memories) return;
+  const day = new Date().toDateString();
+  if (day === memoryDay) return;
+  memoryDay = day;
+  return remember("day", companion)?.line;
+}
+
+function respond(type, detail) {
+  if (settingsReady) dayRoom.celebrate(type, detail);
+  const memory = settingsReady ? remember(type, companion, detail) : null;
+  const feeling = mind.react(type, companion, detail);
+  return { ...feeling, line: memory?.line || feeling?.line };
+}
 
 // 构建戳：用来判断"你跑的是不是最新代码"。改动作/声音逻辑时一起改，
 // npm run doctor 会把它打出来。
-const BUILD_STAMP = "cling-hug-kiss";
+const BUILD_STAMP = "loader-drag";
 
 // 显示与声音（由主进程的设置驱动）
 let appearance = {
@@ -484,7 +498,15 @@ let lastAgentState = "";
 
 function applyAppearance(settings) {
   if (!settings) return;
+  const old = companion;
   companion = playOptions({ ...companion, ...settings });
+  settingsReady = true;
+  dayRoom.configure(companion);
+  if (menuOpen) refreshSnacks(settings.scale);
+  if (old.personality !== companion.personality || old.emotionStrength !== companion.emotionStrength) mind.reset();
+  if (!companion.handHold) releaseHand();
+  if (!companion.autoSeat || old.seatDelay !== companion.seatDelay) standUp(true);
+  if (!companion.memories) memoryDay = "";
   visits.configure(settings.visitMode, performance.now(), companion.visitPace, companion);
   if (Number.isFinite(settings.scale)) appearance.scale = settings.scale;
   if (Number.isFinite(settings.opacity)) appearance.opacity = settings.opacity;
@@ -515,7 +537,7 @@ function handleAgentStatus(state, text) {
   // 顺序反了的话"出错应该生气"会被摇头自带的 tease 顶掉。
   if (reaction.action) {
     const now = actionState();
-    const busy = now.gesture || now.action || now.spin || now.stomp || now.walk;
+    const busy = companionsBusy() || now.gesture || now.action || now.spin || now.stomp || now.walk;
     if (!busy) runAction(reaction.action);
   }
   if (EMOTIONS[reaction.emotion]) setEmotion(reaction.emotion, 4200, 0.9, false);
@@ -647,6 +669,10 @@ function restartHoverHold(now = performance.now()) {
 }
 
 function noteInteraction(now = performance.now(), keepWish = false) {
+  dayRoom.cancel();
+  standUp(true);
+  releaseHand();
+  replaying = false;
   if (!keepWish && visits.current) visits.cancel(now);
   visits.arm(now);
   lastInteract = now;
@@ -778,6 +804,7 @@ function startSpin(turns = 1, duration) {
 
 
 function acceptHug(now) {
+  if (replaying) return false;
   if (gesture.name !== "askHug" || now >= gesture.start + gesture.duration) return false;
   if (gesture.reply) return true; // 连点不会二次结算，也不会提前结束这趟来访
   const wish = gesture.inviting ? visits.asking() : null;
@@ -794,8 +821,9 @@ function acceptHug(now) {
   if (wish) visits.finish(now, true);
   const change = interact("body");
   const bonus = change.bond ? ` 亲密度 +${change.bond}` : "";
+  const replyMood = respond("hug", { requested: !!wish });
   const line = change.unlock ? `解锁「${change.unlock.trick}」啦！`
-    : wish ? thanks(wish)[1] : "抱住啦，暖乎乎的喵～";
+    : replyMood.line || (wish ? thanks(wish)[1] : "抱住啦，暖乎乎的喵～");
   setEmotion("smile", reply.duration - elapsed + 220, 1, false);
   showBubble(line + bonus, 2050);
   const { x, y, r } = headRegion();
@@ -833,8 +861,14 @@ function onTap() {
     speak("再摸的话要收费了喵！", "money", 3000);
     return;
   }
-  const line = randomLine();
-  speak(line.text, line.emotion, 3200);
+  const response = respond("body");
+  if (response.action && runAction(response.action)) {
+    setEmotion(response.emotion, 2300, .56 + response.intensity * .5, false);
+    showBubble(response.line, 2300);
+  } else {
+    const line = randomLine();
+    speak(line.text, line.emotion, 3200);
+  }
 }
 
 function startGesture(name) {
@@ -1095,6 +1129,12 @@ function closeChat() {
 
 chatCloseEl.addEventListener("click", closeChat);
 window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && (menuOpen || actionMenuOpen || outfitMenuOpen)) {
+    closeMenu();
+    closeActionMenu();
+    closeOutfitMenu();
+    return;
+  }
   if (event.key === "Escape" && chatOpen) closeChat();
   if (chatOpen) return;
 
@@ -1189,9 +1229,14 @@ function randomLine() {
   return LINES[i];
 }
 
-function closeMenu() {
+function closeMenu(notify = true) {
+  if (!menuOpen) return;
   menuEl.hidden = true;
   menuOpen = false;
+  if (notify) window.pet.closeQuickMenu?.();
+  if (!chatOpen && !dayRoom.drawing && !dragging && !hand.held) {
+    window.pet.ignoreMouse(!hoverSolid);
+  }
 }
 
 function closeActionMenu() {
@@ -1250,6 +1295,10 @@ function openOutfitMenu(x, y) {
 
 function bindMesh(object, key) {
   const yaw = mesh ? mesh.rotation.y : 0;
+  if (mesh && seatVisible) {
+    applySeatPose(mesh, { weight: 0 });
+    seatVisible = false;
+  }
   secondaryRig?.reset();
   if (mesh && mesh !== object) scene.remove(mesh);
   mesh = object;
@@ -1285,7 +1334,7 @@ function bindMesh(object, key) {
 // 只有最后一次选择能更改场景、列表和持久化设置。
 async function applyOutfit(index, announce = true) {
   if (!wardrobe) return false;
-  if (announce && visits.current) noteInteraction();
+  if (announce) noteInteraction();
   const o = OUTFITS[((index % OUTFITS.length) + OUTFITS.length) % OUTFITS.length];
   const token = ++outfitToken;
   pendingOutfit = o;
@@ -1297,7 +1346,10 @@ async function applyOutfit(index, announce = true) {
     outfitIndex = OUTFITS.indexOf(o);
     try { localStorage.setItem("taffy-outfit", o.id); } catch {}
     if (outfitMenuOpen) buildOutfitMenu();
-    if (announce) speak(o.line, o.emotion || "happy", 2800);
+    if (announce) {
+      const change = respond("outfit", { outfit: o.id });
+      speak(change.line || o.line, o.emotion || "happy", 2800);
+    }
     return true;
   } catch (err) {
     console.error("outfit load failed", o.id, err);
@@ -1425,11 +1477,66 @@ const wishEl = document.getElementById("wish");
 const fulfill = document.getElementById("fulfill");
 announceWish(null);
 let wishTimer;
+const dayRoom = createDayRoom({
+  onFocusChange() { if (menuOpen) refreshSnacks(); },
+  scene, camera, renderer,
+  ready(kind) {
+    if (!mesh || !loaderEl.hidden || document.hidden) return false;
+    if (kind === "label") return bubbleEl.hidden && wishEl.hidden && !menuOpen && !chatOpen;
+    if (dragging || chatOpen || chatBusy || hand.held || pendingOutfit || menuOpen || actionMenuOpen || outfitMenuOpen) return false;
+    if (kind === "user") return true;
+    if (visits.current || hand.active || gesture.name || bodyAct.name || spin.playing || stomp.playing ||
+        walker.active || idleAct.name || !bubbleEl.hidden) return false;
+    if (kind === "wave") return !seat.weight && sleep.stage === "awake";
+    return !hoverSolid && !seat.active;
+  },
+  prepare(kind) {
+    if (kind === "focus") {
+      if (visits.current) {
+        const now = performance.now();
+        visits.cancel(now);
+        visits.arm(now);
+      }
+      if (walker.active && !walker.manual) stopWalking();
+      return;
+    }
+    noteInteraction();
+    stopAllActions();
+    bubbleEl.hidden = true;
+    talkingUntil = 0;
+    hoverSolid = false;
+    pendingIgnoreReady = false;
+    window.pet.ignoreMouse(false);
+  },
+  play(action, line) {
+    if (runAction(action)) {
+      showBubble(line, 2700);
+      if (action === "doubleHeart" || action === "twinkle") {
+        const p = touchPoints()?.body;
+        if (p) pop(document.body, p.x, p.y, "trick");
+      }
+    }
+  },
+  shotPose(action) {
+    if (!runAction(action)) return null;
+    showBubble("看镜头，三、二、一～", 1550);
+    return gesture.start + gesture.duration * (actionById(action)?.phase ?? .5);
+  },
+  message: line => showBubble(line, 2400),
+  onExit() {
+    hoverSolid = false;
+    pendingIgnoreReady = false;
+    if (!menuOpen && !chatOpen) window.pet.ignoreMouse(true);
+  },
+});
+
 const visits = createVisits({
   read: readSave,
   plan: (move, preview) => window.pet.visitPlan(move, preview),
   blocked(manual) {
-    if (document.hidden || !loaderEl.hidden || !mesh || pendingOutfit || dragging || menuOpen ||
+    if (dayRoom.busy || (!manual && dayRoom.quiet) ||
+        seat.active || hand.active || (!manual && (seat.weight || hand.weight)) ||
+        document.hidden || !loaderEl.hidden || !mesh || pendingOutfit || dragging || menuOpen ||
         chatBusy || chatOpen || actionMenuOpen || outfitMenuOpen || walker.active ||
         gesture.name || bodyAct.name || spin.playing || stomp.playing) return true;
     return !manual && (hoverSolid || idleAct.name || sleep.stage !== "awake" || sleep.blend > .01 ||
@@ -1443,6 +1550,10 @@ const visits = createVisits({
   },
   stop: () => stopWalking(),
   prompt(wish, now) {
+    if (settingsReady && companion.memories && readMemories().favoriteWish === wish.type && Math.random() < .4) {
+      wish.line = { head:"还像上次那样，轻轻揉揉头好不好？", hug:"又想要你那个暖乎乎的抱抱了～",
+        feed:"还记得我们常吃的小鱼干吗？" }[wish.type];
+    }
     announceWish(wish);
     const spec = actionById(wish.pose);
     if (startGesture(spec.gesture)) {
@@ -1485,6 +1596,7 @@ document.getElementById("later").addEventListener("click", () => visits.finish(p
 function tryVisit(type) {
   if (!visits.enabled || !mesh || dragging || chatOpen || chatBusy || pendingOutfit) return;
   const now = performance.now();
+  noteInteraction(now);
   visits.cancel(now);
   stopAllActions();
   closeMenu();
@@ -1501,18 +1613,42 @@ function tryVisit(type) {
 }
 document.addEventListener("visibilitychange", () => {
   const now = performance.now();
-  if (document.hidden) visits.cancel(now);
+  if (document.hidden) {
+    dayRoom.cancel();
+    releaseHand();
+    standUp();
+    visits.cancel(now);
+  }
   else visits.arm(now);
 });
 
 const feedButton = menuEl.querySelector('[data-act="feed"]');
-function refreshSnacks() {
+function quickState(scale = menuScale()) {
+  const focus = dayRoom.snapshot().focus;
+  return { snacks:readSave().snacks, scale, canShrink:scale > .5, canGrow:scale < 1.7,
+    magicDraw:companion.magicDraw, petCamera:companion.petCamera, focusTimer:companion.focusTimer,
+    focus:focus.active ? (focus.paused ? "paused" : "running") : "idle" };
+}
+
+function refreshSnacks(scale) {
   feedButton.textContent = `喂小鱼干 ×${readSave().snacks}`;
+  if (menuOpen) window.pet.updateQuickMenu?.(quickState(scale));
 }
 window.addEventListener("storage", e => {
   if (e.key !== SAVE_KEY) return;
   if (menuOpen) refreshSnacks();
   const now = performance.now();
+  const game = gameEvent(e.oldValue, e.newValue);
+  if (game) {
+    const feedback = respond("game", game);
+    if (feedback.line && mesh && !visits.current && !companionsBusy() && !sleepBlockedByAction(now) && sleep.stage === "awake") {
+      showBubble(feedback.line, 2600);
+    }
+  } else if (e.newValue) {
+    const before = parseSave(e.oldValue), after = parseSave(e.newValue);
+    if (after.feeds > before.feeds) respond("feed");
+    else if (after.pats > before.pats) respond("head");
+  }
   // 游乐屋的互动也能回应，桌面端不再二次扣鱼、加分。
   const wish = visits.asking();
   if (wish && e.newValue) {
@@ -1530,10 +1666,16 @@ window.addEventListener("storage", e => {
 function openMenu(x, y) {
   walkWasActiveOnMenuOpen = walker.active;
   refreshSnacks();
-  noteInteraction(performance.now(), !!visits.asking());
+  // 允许从右键菜单定格已坐下的小菲。
+  if (!seat.active) noteInteraction(performance.now(), !!visits.asking());
   closeActionMenu();
-  menuEl.hidden = false;
   menuOpen = true;
+  if (window.pet.openQuickMenu) {
+    window.pet.openQuickMenu(x, y, quickState());
+    return;
+  }
+  // 独立渲染预览没有主进程弹窗，仍支持原地操作。
+  menuEl.hidden = false;
   placeContextMenu(x, y);
   window.pet.ignoreMouse(false);
 }
@@ -1551,26 +1693,29 @@ function buildActionMenu() {
 }
 buildActionMenu();
 
-menuEl.addEventListener("click", (event) => {
+menuEl.addEventListener("click", event => {
   const btn = event.target.closest("button");
-  if (!btn) return;
-  const act = btn.dataset.act;
-  closeMenu();
+  if (btn) dispatchMenu(btn.dataset.act);
+});
+
+function dispatchMenu(act) {
+  closeMenu(false);
+  // 原地预览菜单没有独立窗口，缩放仍通过设置生效。
+  if (act === "bigger" || act === "smaller") {
+    window.pet.setSettings({scale:menuScale() + (act === "bigger" ? .1 : -.1)})
+      .catch(() => showBubble("调整大小失败，请再试一次。", 1800));
+  }
+  if (act === "scale-error") showBubble("调整大小失败，请再试一次。", 1800);
+  if (act === "settings") window.pet.openSettings();
+  if (act === "actions" || act === "outfits") window.pet.openStudio(act);
   if (act === "chat") openChat("chat");
   if (act === "play") window.pet.openStudio("play");
+  if (act === "companion") window.pet.openSettings("companion");
+  if (act === "day") window.pet.openSettings("day");
+  if (act?.startsWith("day-")) dayRoom.command(act);
   if (act === "feed") desktopCare("feed");
-  if (act === "smaller") {
-    const i = currentSizeIndex();
-    if (i <= 0) speak("已经是最小的喵。", "sad");
-    else window.pet.setSize(...SIZE_STEPS[i - 1]);
-  }
-  if (act === "bigger") {
-    const i = currentSizeIndex();
-    if (i >= SIZE_STEPS.length - 1) speak("已经是最大的喵。", "surprised");
-    else window.pet.setSize(...SIZE_STEPS[i + 1]);
-  }
   if (act === "quit") window.pet.quit();
-});
+}
 
 actionMenuEl.addEventListener("click", (event) => {
   const btn = event.target.closest("button");
@@ -1688,7 +1833,12 @@ window.addEventListener(
 
 window.pet.onTrayCommand((msg) => {
   const cmd = typeof msg === "string" ? msg : msg && msg.cmd;
-  if (cmd === "ask-hug") tryVisit("hug");
+  if (cmd === "quick-select") {
+    if (menuOpen) dispatchMenu(msg.id);
+  }
+  else if (cmd?.startsWith?.("day-")) dayRoom.command(cmd);
+  else if (cmd === "seat-toggle" || cmd === "hand-invite" || cmd?.startsWith?.("memory-play:")) previewCompanion(cmd);
+  else if (cmd === "ask-hug") tryVisit("hug");
   else if (cmd === "ask-pat" || cmd === "ask-fish") tryVisit(cmd === "ask-pat" ? "head" : "feed");
   else if (cmd === "set-api-key") openChat("key");
   else if (cmd === "credit") speak(CREDIT, "glasses", 5200);
@@ -1753,40 +1903,246 @@ function readAlpha(clientX, clientY) {
   return alphaCacheValue;
 }
 
+function companionsBusy() {
+  return dayRoom.busy || hand.active || hand.weight > 0 || seat.active || seat.weight > 0;
+}
+
+function touchPoints() {
+  return projectTouchZones(mesh, camera, renderer.domElement.getBoundingClientRect());
+}
+
+function standUp(rearm = false) {
+  if (seat.active) window.pet.seatDock?.(false);
+  seat.stop(rearm);
+}
+
+function sitDown(manual) {
+  if (manual) seat.start(performance.now(), true);
+  window.pet.seatDock?.(true);
+  const feedback = manual ? respond("seat") : null;
+  setEmotion("smile", 2200, .68, false);
+  if (manual) showBubble(feedback.line || "坐在这里，陪你歇一会儿～", 2400);
+}
+
+function offerHand(side, now, anchor) {
+  handCandidate = null;
+  hand.offer(side, now, anchor);
+  document.body.dataset.hand = "offer";
+  showBubble("按住小手，左右牵着我走吧～", 2900);
+  setEmotion("smile", 2600, .73, false);
+}
+
+function releaseHand() {
+  handCandidate = null;
+  if (!hand.active) return;
+  const pointerId = hand.pointerId;
+  const held = hand.held;
+  hand.release();
+  offerAfter = performance.now() + 1800;
+  if (held) {
+    if (document.body.hasPointerCapture(pointerId)) document.body.releasePointerCapture(pointerId);
+    stopWalking();
+    walker.fading = true;
+    pressPoint = null;
+    hoverSolid = false;
+    pendingIgnoreX = hand.x;
+    pendingIgnoreY = hand.y;
+    pendingButtons = 0;
+    pendingIgnoreReady = true;
+  }
+  delete document.body.dataset.hand;
+  handHint.hidden = true;
+  restartHoverHold();
+}
+
+function previewCompanion(cmd) {
+  if (!mesh || !loaderEl.hidden || dragging || hand.held || chatOpen || chatBusy || pendingOutfit) return;
+  const sitting = seat.active;
+  if (cmd === "seat-toggle" && !companion.autoSeat || cmd === "hand-invite" && !companion.handHold) return;
+  let entry;
+  if (cmd.startsWith("memory-play:")) {
+    if (!companion.memories) return;
+    entry = readMemories().entries.find(item => item.id === cmd.slice("memory-play:".length));
+    if (!entry) return;
+  }
+  noteInteraction();
+  stopAllActions();
+  closeMenu();
+  closeActionMenu();
+  closeOutfitMenu();
+  if (cmd === "seat-toggle") {
+    if (!sitting) sitDown(true);
+  } else if (cmd === "hand-invite") {
+    offerHand("R", performance.now(), null);
+  } else if (entry?.id === "seat" && companion.autoSeat) {
+    seat.start(performance.now(), true);
+    window.pet.seatDock?.(true);
+    replaying = true;
+    showBubble(entry.line, 3000);
+  } else if (entry && runAction(entry.action)) {
+    replaying = true;
+    showBubble(entry.line, 3200);
+  }
+}
+
+function canOfferHand() {
+  return companion.handHold && !dayRoom.busy && !visits.current && !gesture.name && !bodyAct.name &&
+    !dragging && !spin.playing && !stomp.playing && !walker.active && !idleAct.name &&
+    !menuOpen && !actionMenuOpen && !outfitMenuOpen && !chatOpen && !chatBusy && !pendingOutfit &&
+    !seat.active && !seat.weight && !hand.weight && !hand.active && sleep.blend < .05;
+}
+
+function offeredAt(x, y, palm) {
+  if (!hand.offered) return false;
+  return [palm, hand.anchor].some(p => p && Math.hypot(p.x - x, p.y - y) <= p.r * 1.38);
+}
+
+function tickCompanion(now, dt) {
+  if (now >= lastDayCheck) {
+    const greeting = recordDay();
+    if (greeting && bubbleEl.hidden && !visits.current && !companionsBusy() && !sleepBlockedByAction(now) &&
+        sleep.stage === "awake") showBubble(greeting, 2800);
+    lastDayCheck = now + 30000;
+  }
+  if (handCandidate) {
+    if (!canOfferHand() || !hoverSolid) handCandidate = null;
+    else if (now - handCandidate.start >= HAND_DELAY[companion.handDelay]) {
+      offerHand(handCandidate.side, now, handCandidate.anchor);
+    }
+  }
+  if (hand.offered && now >= hand.until) {
+    releaseHand();
+    if (hoverSolid) pendingIgnoreReady = true;
+  }
+  if (hand.active || hand.weight) {
+    const palm = touchPoints()?.["hand" + hand.side];
+    hand.tick(dt, palm, window.innerHeight);
+    if (hand.held) followPalm(now, palm);
+    if (!hand.active && !hand.weight && hoverSolid) pendingIgnoreReady = true;
+  }
+  const idleMs = sleep.forceIdleMs ?? now - lastInteract;
+  // 情绪或待机动作刚结束时，有时来访与落座会同时到点。先给来访留出起步机会。
+  const visitDue = visits.enabled && !dayRoom.quiet && now + 1800 >= visits.due && idleMs >= 16000;
+  const busy = visitDue || dayRoom.busy || !settingsReady || sleepBlockedByAction(now) || visits.current || hand.active ||
+    hand.weight || idleAct.name || pendingOutfit || chatBusy || sleep.blend > .01 ||
+    !loaderEl.hidden || !bubbleEl.hidden || walker.blend > .02 || actionFade.active;
+  if (seat.tick(now, dt, companion, idleMs, busy)) {
+    if (seat.active) sitDown(false);
+    else window.pet.seatDock?.(false);
+  }
+}
+
+function followPalm(now, palm) {
+  const target = dragMoved && palm && followTarget(hand.x - palm.x, window.innerHeight, hand.edge);
+  if (!target) {
+    if (walker.active) stopWalking(false);
+    return;
+  }
+  if (!walker.active) {
+    walker.generation++;
+    Object.assign(walker, { active:true, manual:true, brisk:false, startedAt:now, stopAt:Infinity,
+      stepError:0, lastStepAt:now - 34, stepPending:false, distToEdge:Infinity });
+  }
+  walker.direction = target.direction;
+  hand.remaining = target.remaining;
+}
+
+function finishHold(e) {
+  if (!hand.held || e.pointerId !== hand.pointerId) return;
+  const tap = !dragMoved && !movedFromPress(e) && performance.now() - hand.since < 325;
+  const side = hand.side;
+  releaseHand();
+  if (tap) {
+    if (companion.touchZones) zoneTouch("hand" + side);
+    else onTap();
+    return;
+  }
+  noteInteraction();
+  const feedback = respond("hold");
+  const change = interact("body");
+  const line = change.unlock ? "解锁「" + change.unlock.trick + "」啦！" : feedback.line || "下次也要牵着我哦～";
+  showBubble(line, 2400);
+  setEmotion(feedback.emotion || "blush", 2100, .79, false);
+}
+
+function zoneTouch(zone) {
+  const type = zone.startsWith("hand") ? (gesture.name === "highFive" ? "highFive" : "hand")
+    : zone.startsWith("cheek") ? "cheek" : zone;
+  lastTouch = type;
+  if (type === "head") return desktopCare("head");
+  const [action, fallback] = {
+    hair: ["hairTuck", "帮我顺顺头发呀～"],
+    cheek: ["touch", "脸颊被你戳红啦～"],
+    nose: ["tilt", "哎呀，鼻子痒痒的！"],
+    hand: ["highFive", "再碰一下举起的手，击个掌吧！"],
+    highFive: ["cheer", "啪！击掌成功～"],
+  }[type];
+  const feedback = respond(type);
+  if (type === "hair") {
+    noteInteraction();
+    stopAllActions();
+    startIdleMotion(action);
+  } else runAction(action);
+  const change = type === "hand" ? {} : interact("body");
+  if (type === "highFive") playSound("chirp", .56);
+  if (type === "nose") blinkUntil = performance.now() + 150;
+  const point = touchPoints()?.[zone];
+  if (point) pop(document.body, point.x, point.y, "head");
+  if (type !== "hair") setEmotion(feedback.emotion || actionById(action).emotion, 2000, .85, false);
+  const line = type === "hand" ? fallback : feedback.line || fallback;
+  showBubble(change.unlock ? line + " 解锁「" + change.unlock.trick + "」！" : line, 2300);
+}
+
 function updateIgnore(clientX, clientY) {
+  if (dayRoom.drawing) return;
   if (menuOpen || actionMenuOpen || outfitMenuOpen || dragging || chatOpen) {
     window.pet.ignoreMouse(false);
     return;
   }
-  // 加载期间：整个窗口保持可交互，按住任意位置即可拖动窗口定位
-  // （透明区域此时暂时点不到桌面，加载完成后自动恢复点击穿透）
+  // 加载卡片由系统直接处理拖动，不能反复切换鼠标穿透打断原生移动。
   if (!loaderEl.hidden) {
     hoverSolid = false;
     hoverSince = 0;
-    window.pet.ignoreMouse(false);
     return;
   }
-  const overUi = !bubbleEl.hidden || (!wishEl.hidden && wishEl.contains(document.elementFromPoint(clientX, clientY)));
+  const overUi = (!bubbleEl.hidden && bubbleEl.contains(document.elementFromPoint(clientX, clientY))) ||
+    (!wishEl.hidden && wishEl.contains(document.elementFromPoint(clientX, clientY)));
   const alpha = readAlpha(clientX, clientY);
   const wasHover = hoverSolid;
-  hoverSolid = alpha > 12;
+  const points = !overUi && (hand.offered || (alpha > 12 && canOfferHand())) ? touchPoints() : null;
+  hoverSolid = alpha > 12 || offeredAt(clientX, clientY, points?.["hand" + hand.side]);
+  const zone = points && !hand.offered && hitTouchZone(points, clientX, clientY, TOUCH_SCALE[companion.touchScale]);
+  if (!zone || !zone.startsWith("hand") || pendingButtons || performance.now() < offerAfter) handCandidate = null;
+  else if (handCandidate?.side !== zone.at(-1)) {
+    handCandidate = { side: zone.at(-1), start: performance.now(), anchor: points[zone] };
+  }
   if (hoverSolid && !wasHover) hoverSince = performance.now();
   if (!hoverSolid) hoverSince = 0;
   window.pet.ignoreMouse(!(hoverSolid || overUi));
 }
 
 window.addEventListener("pointermove", (event) => {
+  if (dayRoom.drawing) return;
+  dayRoom.motion(event);
   const canvas = renderer.domElement.getBoundingClientRect();
   const cw = Math.max(1, canvas.width);
   const ch = Math.max(1, canvas.height);
   lastPointer.nx = ((event.clientX - canvas.left) / cw) * 2 - 1;
   lastPointer.ny = 1 - ((event.clientY - canvas.top) / ch) * 2;
   lastPointer.inside = true;
+  if (hand.held) {
+    if (event.pointerId !== hand.pointerId) return;
+    if (!(event.buttons & 1)) return finishHold(event);
+    dragMoved ||= movedFromPress(event);
+    hand.x = event.clientX;
+    hand.y = event.clientY;
+    return;
+  }
   if (dragging && lastScreen) {
     const dx = event.screenX - lastScreen.x;
     const dy = event.screenY - lastScreen.y;
     if (Math.abs(dx) + Math.abs(dy) > 2 || movedFromPress(event)) {
-      if (!dragMoved && visits.current) noteInteraction();
+      if (!dragMoved && (visits.current || seat.active)) noteInteraction();
       if (!dragMoved && gesture.reply) clearDiscreteActions();
       dragMoved = true;
     }
@@ -1808,7 +2164,8 @@ let pendingIgnoreReady = false;
 let pendingButtons = 0;
 const stroke = createStrokeTracker();
 document.documentElement.addEventListener("pointerleave", () => {
-  if (dragging) return;
+  if (dragging || hand.held) return;
+  handCandidate = null;
   hoverSolid = false;
   hoverSince = 0;
   pendingIgnoreReady = false;
@@ -1845,9 +2202,11 @@ function desktopCare(type) {
     else showBubble(change.reason, 1800);
     return;
   }
-  const [action, line] = requested ? thanks(wish) : reaction(type);
+  const feedback = respond(type, { requested });
+  const [action, original] = requested ? thanks(wish) : reaction(type);
+  const line = feedback.line || original;
   if (requested) visits.finish(performance.now(), true);
-  runAction(action, requested);
+  runAction(!requested && feedback.action || action, requested);
   if (requested) playSound(type === "head" ? "purr" : "chirp", .6);
   const { x, y, r } = headRegion();
   pop(document.body, x, y + (type === "feed" ? r * .48 : 0), type);
@@ -1859,7 +2218,7 @@ function flushPendingIgnore() {
   pendingIgnoreReady = false;
   updateIgnore(pendingIgnoreX, pendingIgnoreY);
   const now = performance.now();
-  if (!mesh || !hoverSolid || pendingButtons || dragging || menuOpen || actionMenuOpen ||
+  if (!mesh || hand.active || !hoverSolid || pendingButtons || dragging || menuOpen || actionMenuOpen ||
       outfitMenuOpen || chatOpen || chatBusy || sleep.blend > .05 ||
       gesture.inviting || (!visits.asking() && Object.values(actionState(now)).some(Boolean))) {
     stroke(null, now);
@@ -1871,48 +2230,68 @@ function flushPendingIgnore() {
 }
 
 window.addEventListener("pointerdown", (event) => {
-  if (wishEl.contains(event.target)) return;
-  if (event.button === 2) return;
-  if (menuOpen && !menuEl.contains(event.target)) closeMenu();
+  if (dayRoom.drawing || wishEl.contains(event.target) || hand.held) return;
+  if (event.button !== 0) return;
+  if (menuOpen && !menuEl.contains(event.target)) {
+    closeMenu();
+    return;
+  }
   if (actionMenuOpen && !actionMenuEl.contains(event.target)) closeActionMenu();
   if (outfitMenuOpen && !outfitMenuEl.contains(event.target)) closeOutfitMenu();
   // 聊天输入框打开时，点击输入框以外的区域（宠物/空白）直接关闭
-  if (chatOpen && !chatbarEl.contains(event.target)) {
-    closeChat();
+  if (chatOpen) {
+    if (!chatbarEl.contains(event.target)) closeChat();
     return;
   }
   const onMenu = menuEl.contains(event.target) || actionMenuEl.contains(event.target) || outfitMenuEl.contains(event.target);
   if (onMenu) return;
-  // 加载期间：按下任意位置即启动主进程平滑拖动（传按下点，避免延迟处理错位）。
-  // 注意：这里不要再调 ignoreMouse(false)——会触发伪 pointerup 打断拖动，
-  // updateIgnore 在加载分支已保证窗口可交互。
-  if (!loaderEl.hidden) {
-    loaderDragActive = true;
-    if (window.pet && typeof window.pet.startDrag === "function") {
-      window.pet.startDrag(event.clientX, event.clientY);
+  if (!loaderEl.hidden) return;
+  const points = touchPoints();
+  const offered = offeredAt(event.clientX, event.clientY, points?.["hand" + hand.side]);
+  if (!offered && readAlpha(event.clientX, event.clientY) <= 12) return;
+  const zone = offered ? "hand" + hand.side :
+    hitTouchZone(points, event.clientX, event.clientY, TOUCH_SCALE[companion.touchScale]);
+  const takeHand = event.button === 0 && zone?.startsWith("hand") && (offered || canOfferHand());
+  // 先判定是轻点还是搬家，按下的瞬间不移动窗口，避免原地轻点被算成拖动。
+  if (!seat.active) noteInteraction(performance.now(), !!visits.asking() || !!gesture.reply);
+  dragMoved = false;
+  pressPoint = { zone, screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY };
+  if (takeHand) {
+    pendingIgnoreReady = false;
+    if (offered) {
+      bubbleEl.hidden = true;
+      talkingUntil = 0;
     }
-    event.preventDefault();
+    hand.press(zone.at(-1), performance.now(), event);
+    document.body.dataset.hand = "held";
+    if (event.isTrusted) {
+      try { document.body.setPointerCapture(event.pointerId); } catch { /* 松开或失焦时也会收手 */ }
+    }
+    setEmotion("smile", 1600, .72, false);
     return;
   }
-  const alpha = readAlpha(event.clientX, event.clientY);
-  if (alpha <= 12) return;
-  noteInteraction(performance.now(), !!visits.asking() || !!gesture.reply);
   dragging = true;
-  dragMoved = false;
-  pressPoint = { screenX: event.screenX, screenY: event.screenY, clientX: event.clientX, clientY: event.clientY };
   lastScreen = { x: event.screenX, y: event.screenY };
   window.pet.ignoreMouse(false);
 });
 
 window.addEventListener("pointerup", (event) => {
+  if (hand.held) {
+    if (event.button === 0) finishHold(event);
+    return;
+  }
   if (!dragging) return;
+  const zone = pressPoint?.zone;
   dragMoved ||= movedFromPress(event);
   pressPoint = null;
   dragging = false;
   lastScreen = null;
   if (!dragMoved && event.button === 0) {
+    if (seat.active) noteInteraction();
     const head = headRegion();
-    if (visits.asking()?.type === "head" && Math.hypot(event.clientX - head.x, event.clientY - head.y) < head.r * 1.1) desktopCare("head");
+    if (visits.asking()?.type === "head" && (zone === "head" || zone === "hair" ||
+        Math.hypot(event.clientX - head.x, event.clientY - head.y) < head.r * 1.1)) desktopCare("head");
+    else if (companion.touchZones && zone && zone !== "body" && !visits.asking() && gesture.name !== "askHug") zoneTouch(zone);
     else onTap();
   } else {
     if (visits.current) noteInteraction();
@@ -1920,30 +2299,27 @@ window.addEventListener("pointerup", (event) => {
   }
 });
 
+window.addEventListener("pointercancel", () => {
+  dragging = false;
+  pressPoint = lastScreen = null;
+  releaseHand();
+});
+window.addEventListener("lostpointercapture", event => {
+  if (hand.held && event.pointerId === hand.pointerId) releaseHand();
+});
+window.addEventListener("blur", () => {
+  if (hand.held) releaseHand();
+});
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();
+  releaseHand();
   closeActionMenu();
   closeOutfitMenu();
   const alpha = readAlpha(event.clientX, event.clientY);
-  if (alpha <= 12 && menuEl.hidden) return;
+  if (menuOpen) return closeMenu();
+  if (alpha <= 12 || chatOpen || !loaderEl.hidden || dayRoom.drawing) return;
   openMenu(event.clientX, event.clientY);
   window.pet.ignoreMouse(false);
-});
-
-// 加载期间可拖动窗口：由主进程轮询光标平滑跟随，这里只负责起止信号。
-// 主进程另有 PowerShell 左键监视兜底，即使这里的 pointerup/移动事件被丢弃也会停止。
-window.addEventListener("pointerup", () => {
-  if (!loaderDragActive) return;
-  loaderDragActive = false;
-  if (window.pet && typeof window.pet.endDrag === "function") window.pet.endDrag();
-});
-
-// 额外保险：若收到 buttons=0 的移动（已松开但 pointerup 丢失），同样结束拖动
-window.addEventListener("pointermove", (event) => {
-  if (loaderDragActive && event.buttons === 0) {
-    loaderDragActive = false;
-    if (window.pet && typeof window.pet.endDrag === "function") window.pet.endDrag();
-  }
 });
 
 function bone(name) {
@@ -1954,7 +2330,11 @@ function bone(name) {
 function setMorph(name, value) {
   const idx = morphIndex[name];
   if (idx == null || !mesh.morphTargetInfluences) return;
-  mesh.morphTargetInfluences[idx] = value;
+  // 内置模型的腮红是一层从面部内侧移出的薄片，停在中间会在鼻尖出现穿插斑纹。
+  // 保留平滑的表情计时，仅在这层贴片真正显现时将它放到表面。
+  if (name === "照れ" && (currentPmxKey === "1883" || BUILTIN_OUTFITS.some(o => o.pmx === currentPmxKey))) {
+    mesh.morphTargetInfluences[idx] = value >= .41 ? 1 : 0;
+  } else mesh.morphTargetInfluences[idx] = value;
 }
 
 function activeEmotion(now) {
@@ -1963,6 +2343,9 @@ function activeEmotion(now) {
   if (visits.route || visits.current?.phase === "arrived") {
     return { name: "smile", until: 0, intensity: .78 };
   }
+  if (hand.active || seat.active) return { name:"smile", intensity:.55, ownArms:true };
+  const mood = sleep.stage === "awake" && !visits.current && mind.mood(companion);
+  if (mood) return { name:mood.emotion, intensity:mood.intensity, ownArms:true };
   const idleName = now - lastInteract > 45000 ? "sleepy" : idleEmotionByHour();
   return { name: idleName, until: 0, intensity: idleName === "sleepy" ? 0.62 : 0.42 };
 }
@@ -1985,7 +2368,7 @@ function applyEmotionMorphs(now, t, gestureMotion, spinMotion, bodyMotion) {
     wantMorph(name, weight * cur.intensity * (name === "にこり" ? 1 - pout : 1));
   }
 
-  if (!visits.current && hoverSolid && hoverSince && now - hoverSince > 5000 && cur.name !== "angry") {
+  if (!companionsBusy() && !visits.current && hoverSolid && hoverSince && now - hoverSince > 5000 && cur.name !== "angry") {
     wantMorph("照れ", 0.45);
     wantMorph("にこり", 0.35);
     // 被摸久了就害羞地摸摸脸
@@ -1997,7 +2380,7 @@ function applyEmotionMorphs(now, t, gestureMotion, spinMotion, bodyMotion) {
 
   // 睡着/犯困时不再随机换表情：星星眼、眨眼、脸红这些"精神很好"的小表情
   // 叠在闭着的眼睛上会瞬间出戏。
-  if (!visits.current && now / 1000 > nextMicro && now >= emotion.until && !dragging && !spin.playing && !stomp.playing && !walker.active && sleep.blend < 0.01) {
+  if (!companionsBusy() && !visits.current && bubbleEl.hidden && now / 1000 > nextMicro && now >= emotion.until && !dragging && !spin.playing && !stomp.playing && !walker.active && sleep.blend < 0.01) {
     const r = Math.random();
     microCount += 1;
     if (r < 0.045) startSpin(1);
@@ -2060,7 +2443,7 @@ function fitCamera() {
 }
 
 function maybeStartAutoWalk(now) {
-  if (visits.current) return;
+  if (dayRoom.quiet || companionsBusy() || visits.current) return;
   if (!walkModeEnabled) {
     walker.nextAutoAt = Infinity;
     return;
@@ -2103,7 +2486,7 @@ function updateWalking(now, dt) {
     walker.brisk = false;
   }
 
-  const targetYaw = facingYawForDirection(walker.direction, walker.blend, walker.brisk);
+  const targetYaw = facingYawForDirection(walker.direction, walker.blend, walker.brisk) * (1 - .8 * hand.weight);
   const yawK = 1 - Math.exp(-dt * 8);
   walker.facingYaw += (targetYaw - walker.facingYaw) * yawK;
 
@@ -2123,13 +2506,20 @@ function updateWalking(now, dt) {
     walker.lastStepAt = now;
     const route = visits.route;
     const generation = walker.generation;
-    const motion = stride(elapsed, window.innerHeight, walker.blend, route?.remaining ?? Infinity, walker.stepError);
+    const remaining = hand.held ? Math.round(hand.remaining) : route?.remaining ?? Infinity;
+    const motion = stride(elapsed, window.innerHeight, walker.blend, remaining, walker.stepError);
     walker.stepError = motion.error;
     if (!motion.step) return sampleWalkMotion((now - walker.startedAt) / 1000, walker.blend, walker.brisk, walker.direction);
     walker.stepPending = true;
     Promise.resolve(window.pet.walkStep(walker.direction, motion.step))
       .then((result) => {
         if (generation !== walker.generation) return;
+        if (hand.held) {
+          hand.x -= Number(result?.movedX) || 0;
+          if (result?.hitEdge) hand.edge = Math.sign(result.movedX) || walker.direction;
+          else if (result?.movedX) hand.edge = 0;
+          return;
+        }
         if (route) {
           visits.moved(route, result, performance.now());
           return;
@@ -2167,7 +2557,7 @@ function sleepBlockedByAction(now) {
 // 这里只负责把"多久没理我"和"是不是正在忙"喂进去（同一份逻辑单测也跑）。
 function updateSleep(now, dt) {
   const idleMs = sleep.forceIdleMs != null ? sleep.forceIdleMs : now - lastInteract;
-  const busy = sleepBlockedByAction(now);
+  const busy = companionsBusy() || sleepBlockedByAction(now);
   // 自己犯困不算用户互动。动作结束后沿用原计时，避免反复揉眼或推迟入睡。
   const occupied = busy || !!visits.current || !!idleAct.name || chatBusy || !!pendingOutfit ||
     document.hidden || !loaderEl.hidden || !bubbleEl.hidden;
@@ -2190,10 +2580,10 @@ function updateIdleMotion(now) {
     const busy = Boolean(
       bodyAct.name || gesture.name || spin.playing || stomp.playing || walker.active ||
       dragging || chatOpen || menuOpen || actionMenuOpen || outfitMenuOpen || !mesh ||
-      sleep.blend > 0.01 || visits.current
+      sleep.blend > 0.01 || visits.current || companionsBusy()
     );
     if (!busy && now >= nextIdleAt && IDLE_MOTION_IDS.length) {
-      startIdleMotion(pickIdleMotion(), now);
+      startIdleMotion(mind.idle(companion) ?? pickIdleMotion(), now);
       nextIdleAt = now + 18000 + Math.random() * 27000;
     }
   }
@@ -2227,6 +2617,7 @@ function isBusyFrame(now) {
   return (
     dragging || hoverSolid || menuOpen || actionMenuOpen || outfitMenuOpen || chatOpen ||
     !!gesture.name || !!bodyAct.name || !!idleAct.name || spin.playing || stomp.playing ||
+    hand.active || hand.weight || (seat.weight > 0 && seat.weight < 1) ||
     walker.active || actionFade.active || now < talkingUntil || now < blinkUntil ||
     !loaderEl.hidden
   );
@@ -2252,7 +2643,9 @@ function tick() {
   actionFade.tick(dt);
 
   if (mesh) {
+    if (settingsReady) dayRoom.tick(now);
     visits.tick(now, sleep.forceIdleMs ?? now - lastInteract);
+    tickCompanion(now, dt);
     const cur = activeEmotion(now);
     const pose = EMOTION_POSE[cur.name] || {};
     // 打瞌睡 / 睡觉：状态由"多久没互动"决定，姿态按 blend 叠在待机呼吸上
@@ -2280,10 +2673,11 @@ function tick() {
     const pk = 1 - Math.exp(-dt * 8);
     poseCur.headX += ((pose.headX || 0) - poseCur.headX) * pk;
     poseCur.headY += ((pose.headY || 0) - poseCur.headY) * pk;
-    poseCur.headZ += ((pose.headZ || 0) - poseCur.headZ) * pk;
+    const handTilt = hand.weight * (hand.side === "R" ? .055 : -.055);
+    poseCur.headZ += ((pose.headZ || 0) + handTilt - poseCur.headZ) * pk;
     poseCur.upperX += ((pose.upperX || 0) - poseCur.upperX) * pk;
     poseCur.bounce += ((pose.bounce || 0) - poseCur.bounce) * pk;
-    const ownArms = cur.ownArms || gestureControlsArms(gesture.name);
+    const ownArms = companionsBusy() || cur.ownArms || gestureControlsArms(gesture.name);
     poseCur.armR += ((ownArms ? 0 : pose.armR || 0) - poseCur.armR) * pk;
     poseCur.armL += ((ownArms ? 0 : pose.armL || 0) - poseCur.armL) * pk;
     poseCur.elbow += ((ownArms ? 0 : pose.elbow || 0) - poseCur.elbow) * pk;
@@ -2296,7 +2690,7 @@ function tick() {
     }
     if (!spin.playing && mesh) mesh.rotation.y = walker.facingYaw + spin.yaw;
     // 悬停/拖动时看光标本身；否则看主进程送来的全局光标方向（视线跟随）
-    const pointerDriven = hoverSolid || dragging;
+    const pointerDriven = hoverSolid || dragging || hand.held;
     const gazeX = pointerDriven ? lastPointer.nx : gaze.nx;
     const gazeY = pointerDriven ? lastPointer.ny : gaze.ny;
     // 睡着的时候不追光标：闭着眼睛还跟着鼠标转头，一眼就出戏
@@ -2312,9 +2706,10 @@ function tick() {
     let gestureProgress = 0;
     // activeGesture 只含正在播的那条曲线；IK 手位偏移必须用它，免得和残影叠加算两遍。
     let activeGesture = GESTURE_REST;
-    if (gesture.name && now < gesture.start + gesture.duration) {
+    const poseTime = dayRoom.poseTime(now);
+    if (gesture.name && poseTime < gesture.start + gesture.duration) {
       gSpec = gesture.name;
-      gestureProgress = Math.max(0, Math.min(1, (now - gesture.start) / gesture.duration));
+      gestureProgress = Math.max(0, Math.min(1, (poseTime - gesture.start) / gesture.duration));
       const sampled = currentGesture(gestureProgress);
       if (sampled) {
         activeGesture = sampled;
@@ -2330,7 +2725,7 @@ function tick() {
           Math.random() < kissChance(readSave(), companion) && startGesture("blowKiss")) {
         const kiss = actionById("blowKiss");
         setEmotion(kiss.emotion, gesture.duration, 1, false);
-        showBubble(kiss.line, 2250);
+        showBubble(respond("kiss").line || kiss.line, 2250);
       }
     }
     // 加性通道（头/躯干/肩）用混合后的版本：正在播的 + 被打断的残影
@@ -2359,7 +2754,7 @@ function tick() {
     if (actMotion.eyeClose > 0) {
       for (const name of ["まばたき", "眨眼", "blink"]) wantMorph(name, actMotion.eyeClose);
     }
-    flushMorphs(dt);
+    flushMorphs(poseTime < now ? .19 : dt);
 
     // 头发跟随：读这一帧"头转多快"，给头发骨骼加一点滞后和回弹
     if (secondaryRig && secondaryRig.enabled) {
@@ -2368,6 +2763,23 @@ function tick() {
       const drive = spin.playing ? 0.35 : now < spinDriveUntil ? 0 : 1;
       secondaryRig.update(dt, drive);
       mesh.updateMatrixWorld(true);
+    }
+    if (seat.weight || seatVisible) {
+      // 站立时为动作预留的底部空间，坐下时收窄到凳脚下方。
+      mesh.position.y = -.62 * seat.weight;
+      applySeatPose(mesh, { weight: seat.weight, time: t, swing: companion.seatSwing });
+      seatVisible = !!seat.weight;
+    }
+    if (hand.weight) {
+      applyHandHold(mesh, { side: hand.side, weight: hand.weight, grip: hand.grip, time:t, dx:hand.dx, dy:hand.dy });
+    }
+    if (hand.offered) {
+      const palm = touchPoints()?.["hand" + hand.side];
+      if (palm) {
+        handHint.hidden = false;
+        const size = Math.max(20, 2.4 * palm.r);
+        Object.assign(handHint.style, { left:palm.x+"px", top:palm.y+"px", width:size+"px", height:size+"px" });
+      }
     }
   }
 
@@ -2386,6 +2798,7 @@ function tick() {
   renderer.clear();
   renderer.render(quadScene, quadCam);
   renderer.setRenderTarget(null);
+  dayRoom.afterFrame(now);
 }
 
 window.addEventListener("resize", () => {
@@ -2405,6 +2818,10 @@ globalThis.__petDebug = () => {
   }
   return {
     build: BUILD_STAMP,
+    day: dayRoom.snapshot(),
+    companion: { seat:seat.active, seatWeight:seat.weight, hand:hand.held, offered:hand.offered,
+      grip:hand.grip, handWeight:hand.weight, side:hand.side, lastTouch, mood:mind.mood(companion), replaying },
+    zones: touchPoints(),
     visit: { phase: visits.current?.phase || null, requested: visits.asking()?.type || null,
       due: visits.due, offset: visits.current?.offset || 0, brisk: walker.brisk, blend: walker.blend },
     outfit: OUTFITS[outfitIndex]?.id,

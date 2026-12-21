@@ -73,7 +73,7 @@ async function check() {
   const s = page(windows[1]);
   const toggle = id => s.click("[data-game=" + id + "]");
   const difficulty = level => s.click("[data-level=" + level + "]");
-  await s.wait("document.querySelector('#gamesEnabled')?.checked && document.querySelector('#playOptions').getBoundingClientRect().top<50");
+  await s.wait("document.querySelector('#gamesEnabled')?.checked && document.querySelector('main > section:not([hidden])')?.id==='playOptions'");
   await s.shot("settings");
   await difficulty("easy");
   await s.run("const pace=document.querySelector('#visitPace');pace.value='often';pace.dispatchEvent(new Event('change'))");
@@ -102,9 +102,9 @@ async function check() {
   await s.click("#gamesEnabled");
   await visible(4);
   assert.deepEqual(saved().hiddenGames,["memory"]);
-  await s.run("scrollTo(0,0)");
+  await s.click("#petJump");
   await p.click("#options");
-  await s.wait("document.querySelector('#playOptions').getBoundingClientRect().top<50");
+  await s.wait("document.querySelector('main > section:not([hidden])')?.id==='playOptions'");
   await s.win.reload();
   await sleep(450);
   await s.wait("document.querySelector('[data-level=easy]')?.getAttribute('aria-pressed')==='true' && !document.querySelector('[data-game=memory]').checked");

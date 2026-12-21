@@ -1,0 +1,91 @@
+#dailyCard {
+  margin: 10px 0 0;
+  font: 12px/1.6 "Microsoft YaHei UI", sans-serif;
+  color: #714339;
+}
+#dailyCard .wish-sheet {
+  background: #fffdfa;
+  border: 1px solid #efc1b2;
+  border-radius: 11px;
+  overflow: hidden;
+}
+#dailyCard summary {
+  padding: 8px 11px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #913451;
+  background: linear-gradient(105deg, #ffefea, #fff6e2);
+  cursor: pointer;
+}
+#dailyCard .wish-progress {
+  float: right;
+  background: #fffefb;
+  color: #93415a;
+  border-radius: 12px;
+  padding: 1px 10px;
+  font-size: 12px;
+}
+#dailyCard .wish-content { padding: 0 11px 8px; }
+#dailyCard p { margin: 6px 0 0; }
+#dailyCard ul, #dailyCard ol { list-style: none; margin: 9px 0; padding: 0; }
+#dailyCard .wish-goals li {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 27px;
+  font-size: 13px;
+}
+#dailyCard .wish-goals i {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff7ef;
+  box-shadow: inset 0 0 0 1px #e8c8ab;
+  text-align: center;
+  font: bold 12px/16px "Segoe UI Symbol", sans-serif;
+}
+#dailyCard .wish-goals b { margin-left: auto; font-size: 12px; color: #975236; white-space: nowrap; }
+#dailyCard .wish-goals .reached i { background: #be4c6c; box-shadow: none; color: white; }
+#dailyCard .wish-goals .reached b { color: #993850; }
+#dailyCard .wish-stickers { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+#dailyCard .wish-stickers li {
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border: 1px dashed #ebc6b3;
+  border-radius: 50%;
+  background: #fff7ee;
+}
+#dailyCard .wish-stickers svg { width: 76%; height: 76%; filter: grayscale(.7); opacity: .31; }
+#dailyCard .wish-stickers .earned { background: #fff1e6; border-style: solid; }
+#dailyCard .wish-stickers .earned svg { opacity: 1; filter: drop-shadow(0 1px 1px #a9435133); }
+#dailyCard .wish-stickers .today { border-color: #c44268; background: #ffebe8; }
+#dailyCard .wish-stickers .today svg { opacity: 1; filter: none; }
+#dailyCard .wish-stickers .today.earned { box-shadow: 0 0 0 2px #fec4d0; }
+#dailyCard .wish-foot {
+  padding: 6px 11px;
+  border-top: 1px dashed #ebc6b3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+#dailyCard button {
+  border: 1px solid #efc4b9;
+  border-radius: 7px;
+  background: #fff0ec;
+  color: #8c3851;
+  padding: 2px 7px;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+#dailyCard button:enabled:hover { background: #ffd5d9; }
+#dailyCard button:disabled { cursor: default; opacity: .6; }
+#dailyCard .wish-yes { color: #fff; border-color: #ab3352; background: #ab3352; margin-left: 6px; }
+#dailyCard .wish-yes:hover { background: #92304e; }
+#dailyCard .wish-confirm { background: #fff2eb; padding: 8px 11px; text-align: right; }
+#dailyCard .wish-confirm p { margin: 0 0 6px; text-align: left; }
+#dailyCard [role=status]:not(:empty) { display: block; padding: 0 11px 6px; }
+#dailyCard :focus-visible { outline: 2px solid #b7355b; outline-offset: -2px; }

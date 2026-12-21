@@ -1,4 +1,7 @@
-import { GAMES, GAME_IDS, DIFFICULTIES, VISIT_SPEEDS, AFFECTION_RATES, playOptions, enabledGames } from "./play-options.mjs";
+import { setupNavigation } from "./settings-nav.mjs";
+import { setupDaySettings } from "./day-settings.mjs";
+import { GAMES, GAME_IDS, DIFFICULTIES, VISIT_SPEEDS, AFFECTION_RATES, COMPANION_CHOICES, playOptions, enabledGames } from "./play-options.mjs";
+import { MEMORY_KEY, readMemories, clearMemories } from "./companion-memory.mjs";
 
 const SIZE_LABELS = ["很小", "小", "中", "大"];
 
@@ -34,31 +37,33 @@ const visitSwitches = ["bondCling", "eyeRub"].map(id => document.getElementById(
 const gamesEnabled = document.getElementById("gamesEnabled");
 const toggles = document.getElementById("gameToggles");
 const levels = document.getElementById("levels");
-const displayPrefs = document.getElementById("playOptions");
 const gameHint = document.getElementById("gameHint");
+const byId = id => document.getElementById(id);
+const companionSelects = Object.keys(COMPANION_CHOICES).map(byId);
+const companionSwitches = ["handHold", "autoSeat", "touchZones", "memories"].map(byId);
 
-function focusPlay() {
-  displayPrefs.focus({ preventScroll: true });
-  displayPrefs.scrollIntoView({ block: "start" });
-}
-window.pet.onPlaySettings?.(focusPlay);
-document.getElementById("playJump").addEventListener("click", focusPlay);
 for (const select of visitPaces) {
   const choices = select.id === "visitPace" ? VISIT_SPEEDS : AFFECTION_RATES;
   for (const [key, title] of Object.entries(choices)) select.add(new Option(title, key));
 }
 toggles.innerHTML = GAME_IDS.map(id => `<label>
   <svg aria-hidden="true"><use href="./play-art.svg#${id}"/></svg>${GAMES[id]}
-  <input data-game="${id}" type="checkbox" role="switch">
+  <input id="game-${id}" data-game="${id}" type="checkbox" role="switch">
 </label>`).join("");
 levels.innerHTML = Object.entries(DIFFICULTIES).map(([id, name]) =>
   `<button type="button" data-level="${id}">${name}</button>`).join("");
 
-async function savePlay(patch) {
-  try { paint(await window.pet.setSettings(patch)); }
+async function savePlay(patch, notice) {
+  try {
+    paint(await window.pet.setSettings(patch));
+    status(patch.apiKey ? "密钥已保存" : "更改已保存");
+    return true;
+  }
   catch {
     try { paint(await window.pet.getSettings()); } catch { /* 保留界面供重试 */ }
-    gameHint.textContent = "没能保存设置，请重试。";
+    status("没能保存设置，请重试。",true);
+    if (notice) notice.textContent = "没能保存设置，请重试。";
+    return false;
   }
 }
 gamesEnabled.onchange = () => savePlay({ gamesEnabled: gamesEnabled.checked });
@@ -71,8 +76,111 @@ levels.onclick = e => {
 for (const select of visitPaces) select.onchange = () => savePlay({ [select.id]: select.value });
 for (const input of visitSwitches) input.onchange = () => savePlay({ [input.id]: input.checked });
 
+for (const select of companionSelects) {
+  for (const [value, label] of Object.entries(COMPANION_CHOICES[select.id])) select.add(new Option(label, value));
+  select.onchange = () => savePlay({ [select.id]: select.value }, byId("companionNotice"));
+}
+for (const input of companionSwitches) {
+  input.onchange = () => savePlay({ [input.id]: input.checked }, byId("companionNotice"));
+}
+byId("tryHand").onclick = () => window.pet.petCommand("hand-invite");
+byId("trySeat").onclick = () => window.pet.petCommand("seat-toggle");
+
+const personaHints = {
+  off: "保留原有的互动反应和待机动作。",
+  gentle: "喜欢送小心心，安静时会侧耳听、哼小曲。",
+  clingy: "摸完头还想贴贴，喜欢往你这边靠。",
+  shy: "被逗时会害羞地躲脸，闲下来爱拢头发。",
+  lively: "喜欢碰爪和打气，闲着也会点脚哼歌。",
+  lazy: "喜欢慢悠悠地点头，站久了会换个重心。",
+};
+
+function paintCompanion(options) {
+  for (const select of companionSelects) select.value = options[select.id];
+  for (const input of companionSwitches) input.checked = options[input.id];
+  byId("handDelay").disabled = byId("tryHand").disabled = !options.handHold;
+  byId("seatDelay").disabled = byId("seatSwing").disabled = byId("trySeat").disabled = !options.autoSeat;
+  byId("touchScale").disabled = !options.touchZones;
+  byId("emotionStrength").disabled = options.personality === "off";
+  byId("memoryMode").disabled = !options.memories;
+  byId("personaHint").textContent = personaHints[options.personality] +
+    (options.personality === "off" ? "" : "摸摸头试试，心情会随时间慢慢平复。");
+  byId("memoryHint").textContent = !options.memories ? "已暂停记录，互动时也不会用到回忆。" :
+    options.memoryMode === "daily" ? "记录初次互动和重要日子，还会保留最近 30 天的互动小记。" :
+      "只新增初次互动和重要日子的回忆，继续统计互动偏好。";
+  byId("companionNotice").textContent = "";
+  paintBook();
+}
+
+const memoryBook = byId("memoryBook");
+const entries = byId("memoryEntries");
+const memoryStatus = byId("memoryStatus");
+function paintBook() {
+  const book = readMemories();
+  const enabled = byId("memories").checked;
+  byId("memoryDays").textContent = "相伴 " + book.days + " 天";
+  if (!memoryBook.open) return;
+  const favorites = [
+    ["最常互动", book.favorite], ["常穿", book.favoriteOutfit], ["常玩", book.favoriteGame],
+  ];
+  byId("memoryFavorites").replaceChildren(...favorites.filter(([, value]) => value).map(([name, value]) => {
+    const item = document.createElement("span");
+    item.textContent = name + " · " + value;
+    return item;
+  }));
+  byId("memoryGuide").textContent = !enabled ? "开启本地长期记忆后可以重播。" :
+    book.entries.length ? "重播代表动作，不重复发放奖励。" : "还没有回忆，试着摸摸小菲的头吧。";
+  byId("exportMemories").disabled = byId("clearMemories").disabled = !book.days && !book.entries.length;
+  const list = document.createDocumentFragment();
+  for (const entry of book.entries) {
+    const item = document.createElement("li");
+    const replay = document.createElement("button");
+    replay.type = "button";
+    replay.textContent = "重播";
+    replay.disabled = !enabled;
+    replay.setAttribute("aria-label", "重播" + entry.title);
+    replay.onclick = () => window.pet.petCommand("memory-play:" + entry.id);
+    const date = document.createElement("time");
+    date.textContent = date.dateTime = entry.date;
+    const line = document.createElement("p");
+    line.className = "hint";
+    line.textContent = entry.line;
+    item.append(replay, date, entry.title, line);
+    list.append(item);
+  }
+  entries.replaceChildren(list);
+}
+
+memoryBook.ontoggle = paintBook;
+window.addEventListener("storage", event => {
+  if (event.key === MEMORY_KEY || event.key === null) {
+    memoryStatus.textContent = "";
+    paintBook();
+  }
+});
+byId("exportMemories").onclick = () => {
+  const json = JSON.stringify(readMemories(), null, 2);
+  const link = document.createElement("a");
+  link.download = "小菲的回忆册.json";
+  link.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+};
+const clearDialog = byId("clearDialog");
+byId("clearMemories").onclick = () => clearDialog.showModal();
+byId("cancelClear").onclick = () => clearDialog.close();
+byId("confirmClear").onclick = () => {
+  clearDialog.close();
+  memoryStatus.textContent = clearMemories() ? "回忆册已清空。" : "清空失败，请稍后重试。";
+  paintBook();
+};
+
+const paintDay = setupDaySettings(byId("dayOptions"), savePlay);
+const status = setupNavigation();
 function paintPlay(settings) {
   const options = playOptions(settings);
+  paintDay(options);
+  paintCompanion(options);
   gamesEnabled.checked = options.gamesEnabled;
   document.getElementById("gamePreferences").hidden = !options.gamesEnabled;
   const count = enabledGames(options).length;
@@ -102,8 +210,8 @@ function paint(settings) {
   versionEl.textContent = settings.version ? "v" + settings.version : "";
   buildEl.textContent = settings.rendererBuild ? "· " + settings.rendererBuild : "· 旧版渲染层";
   keyHintEl.textContent = settings.hasApiKey
-    ? "已经存过 Key 了，留空再保存就不会改。"
-    : "填入 DeepSeek 的 API Key 后就能和塔菲聊天。";
+    ? "已保存密钥。需要更换时，输入新的密钥并保存。"
+    : "保存密钥后，右键小菲选择「聊聊天」即可开始对话。";
   apiKeyEl.placeholder = settings.hasApiKey ? "已保存，留空则不修改" : "sk-...";
 
   installUpdateEl.disabled = !settings.updateDownloaded;
@@ -129,6 +237,9 @@ function paint(settings) {
   }
   soundMutedEl.checked = Boolean(settings.soundMuted);
   soundVoiceEl.checked = settings.soundVoice !== false;
+  byId("audioHint").textContent = settings.soundMuted
+    ? "已静音。调整音量或语音偏好后，取消静音即可听到。"
+    : "关闭语音台词后，仍会保留摸头、点击等互动音效。";
   if (Number.isFinite(settings.soundVolume)) {
     soundVolumeEl.value = String(settings.soundVolume);
     soundVolumeValueEl.textContent = pct(settings.soundVolume);
@@ -145,29 +256,26 @@ function paint(settings) {
     agentCurlEl.textContent = "（接口没起来，可能端口都被占用了）";
   }
 
-  sizesEl.innerHTML = "";
-  SIZE_LABELS.forEach((label, i) => {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = label;
-    if (i === settings.sizeIndex) btn.classList.add("active");
-    btn.addEventListener("click", async () => {
-      const next = await window.pet.setSettings({ sizeIndex: i });
-      paint(next);
-    });
-    sizesEl.appendChild(btn);
+  const presets = [200,280,360,460];
+  [...sizesEl.children].forEach((btn,i) => {
+    const active = settings.width === presets[i] || (!settings.width && settings.sizeIndex === i);
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
   });
 }
 
-alwaysOnTopEl.addEventListener("change", async () => {
-  const next = await window.pet.setSettings({ alwaysOnTop: alwaysOnTopEl.checked });
-  paint(next);
+// 只创建一次，保存后焦点仍停留在刚选中的按钮上。
+SIZE_LABELS.forEach((label, i) => {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = label;
+  btn.addEventListener("click", () => savePlay({ sizeIndex: i }));
+  sizesEl.appendChild(btn);
 });
 
-walkModeEl.addEventListener("change", async () => {
-  const next = await window.pet.setSettings({ walkMode: walkModeEl.checked });
-  paint(next);
-});
+for (const el of [alwaysOnTopEl, walkModeEl, gazeEl, autoStartEl, soundMutedEl, soundVoiceEl]) {
+  el.onchange = () => savePlay({[el.id]: el.checked});
+}
 
 visitModeEl.onchange = () => savePlay({ visitMode: visitModeEl.value });
 document.getElementById("tryHug").onclick = () => window.pet.petCommand("ask-hug");
@@ -175,43 +283,11 @@ document.getElementById("tryPat").onclick = () => window.pet.petCommand("ask-pat
 document.getElementById("tryFish").onclick = () => window.pet.petCommand("ask-fish");
 document.getElementById("tryRubEyes").onclick = () => window.pet.studioPlayAction("rubEyes");
 
-gazeEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ gaze: gazeEl.checked }));
-});
-
-autoStartEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ autoStart: autoStartEl.checked }));
-});
-
-soundMutedEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ soundMuted: soundMutedEl.checked }));
-});
-
-soundVoiceEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ soundVoice: soundVoiceEl.checked }));
-});
-
-// 滑条：拖动时只更新数字（别每帧写一次设置文件），松手才落盘
-scaleEl.addEventListener("input", () => {
-  scaleValueEl.textContent = pct(scaleEl.value);
-});
-scaleEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ scale: Number(scaleEl.value) }));
-});
-
-opacityEl.addEventListener("input", () => {
-  opacityValueEl.textContent = pct(opacityEl.value);
-});
-opacityEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ opacity: Number(opacityEl.value) }));
-});
-
-soundVolumeEl.addEventListener("input", () => {
-  soundVolumeValueEl.textContent = pct(soundVolumeEl.value);
-});
-soundVolumeEl.addEventListener("change", async () => {
-  paint(await window.pet.setSettings({ soundVolume: Number(soundVolumeEl.value) }));
-});
+// 拖动时仅更新读数，松手时保存一次。
+for (const [el,value] of [[scaleEl,scaleValueEl],[opacityEl,opacityValueEl],[soundVolumeEl,soundVolumeValueEl]]) {
+  el.oninput = () => { value.textContent = pct(el.value); };
+  el.onchange = () => savePlay({[el.id]:Number(el.value)});
+}
 
 copyAgentEl.addEventListener("click", async () => {
   const text = agentCurlEl.textContent || "";
@@ -226,13 +302,13 @@ copyAgentEl.addEventListener("click", async () => {
 saveKeyEl.addEventListener("click", async () => {
   const key = apiKeyEl.value.trim();
   if (!key) {
-    keyHintEl.textContent = "没有填写新的 Key 喵。";
+    keyHintEl.textContent = "请先填写密钥。";
     return;
   }
-  const next = await window.pet.setSettings({ apiKey: key });
-  apiKeyEl.value = "";
-  paint(next);
-  keyHintEl.textContent = "Key 已保存喵。";
+  if (await savePlay({ apiKey:key },keyHintEl)) {
+    apiKeyEl.value = "";
+    keyHintEl.textContent = "密钥已保存。";
+  }
 });
 
 document.getElementById("play").addEventListener("click", () => window.pet.openStudio("play"));
@@ -270,8 +346,8 @@ window.pet.onSettings((settings) => paint(settings));
 
 window.pet.getSettings().then(settings => {
   paint(settings);
-  if (location.hash === "#playOptions") focusPlay();
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.setAttribute("data-ready","")));
 }).catch((err) => {
-  keyHintEl.textContent = "设置读不出来喵。";
+  status("设置读取失败，请重新打开设置窗口。",true);
   console.error(err);
 });

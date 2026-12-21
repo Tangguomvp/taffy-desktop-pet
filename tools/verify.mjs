@@ -32,8 +32,16 @@ const STEPS = [
   { name: "qa:companion", cmd: electron, args: ["tools/qa-companion.js"], retries: 1 },
   { name: "qa:play", cmd: electron, args: ["tools/qa-play.cjs"], retries: 1 },
   { name: "qa:games", cmd: electron, args: ["tools/qa-games.cjs"], retries: 1 },
-  { name: "qa:cling", cmd: electron, args: ["tools/qa-cling.cjs"], retries: 1 },
   { name: "qa:affection", cmd: electron, args: ["tools/qa-affection.cjs"], retries: 1 },
+  { name: "qa:cling", cmd: electron, args: ["tools/qa-cling.cjs"], retries: 1 },
+  { name: "qa:company", cmd: electron, args: ["tools/qa-company.cjs"], retries: 1 },
+  { name: "qa:company-settings", cmd: process.execPath, args: ["tools/qa-company-settings.cjs"], retries: 1 },
+  { name: "qa:company-window", cmd: electron, args: ["tools/qa-company-window.cjs"], retries: 1 },
+  { name: "qa:day", cmd: electron, args: ["tools/qa-day.cjs"], retries: 1 },
+  { name: "qa:day-settings", cmd: process.execPath, args: ["tools/qa-day-settings.cjs"], retries: 1 },
+  { name: "qa:settings-ux", cmd: process.execPath, args: ["tools/qa-settings-ux.cjs"], retries: 1 },
+  { name: "qa:quick-menu", cmd: process.execPath, args: ["tools/qa-quick-menu.cjs"], retries: 1 },
+  { name: "qa:loader", cmd: process.execPath, args: ["tools/qa-loader.cjs"], retries: 1 },
 ];
 
 function runOnce(step) {

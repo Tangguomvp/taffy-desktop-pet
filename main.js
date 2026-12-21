@@ -4,7 +4,7 @@ const fs = require("fs");
 const { pathToFileURL } = require("url");
 const { spawn } = require("child_process");
 const { autoUpdater } = require("electron-updater");
-const { advanceWithinWorkArea, approachDistance } = require("./window-motion.cjs");
+const { advanceWithinWorkArea, approachDistance, seatY } = require("./window-motion.cjs");
 const { powerMonitor } = require("electron");
 const visitModes = ["come", "stay", "off"];
 const { playOptions, playPatch } = require("./renderer/play-options.mjs");
@@ -440,7 +440,22 @@ if (app.isPackaged) {
 }
 
 let win = null;
+let loaderWindow = null;
 let settingsWin = null;
+require("./renderer/quick-menu-main.cjs").setupQuickMenu({
+  getPetWindow: () => win,
+  onScale(step) {
+    applyPetScale(currentScale() + step);
+    const settings = collectSettings();
+    sendToRenderer("settings-changed", settings);
+    return { scale:settings.scale, canShrink:settings.scale > SCALE_MIN, canGrow:settings.scale < SCALE_MAX };
+  },
+  onSelect(id) {
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
+    if (id === "chat" || id === "day-draw") win.focus();
+    win.webContents.send("tray-command", { cmd:"quick-select", id });
+  },
+});
 const studioWins = { actions: null, outfits: null, play: null };
 let tray = null;
 let alwaysOnTop = true;
@@ -452,6 +467,46 @@ const PET_SIZE_STEPS = [
 ];
 const FOOT_DOCK_HEIGHT = 52;
 let footDock = { open: false, height: 0 };
+let seatedHome = null;
+let seatTimer = null;
+let docking = false;
+
+function releaseSeat(restore = false) {
+  clearInterval(seatTimer);
+  seatTimer = null;
+  const home = seatedHome;
+  seatedHome = null;
+  if (restore && home !== null && win && !win.isDestroyed()) win.setPosition(win.getPosition()[0], home);
+}
+
+// 坐下是临时停靠。平滑落到工作区下沿，起身回到原来的高度，用户拖动随时接管。
+ipcMain.on("seat-dock", (event, active) => {
+  if (!win || win.isDestroyed() || win.webContents !== event.sender || footDock.open) return;
+  slideSeat(active);
+});
+
+function slideSeat(active) {
+  if (!active && seatedHome === null) return;
+  docking = active;
+  clearInterval(seatTimer);
+  const bounds = win.getBounds();
+  seatedHome ??= bounds.y;
+  const target = active ? seatY(bounds, screen.getDisplayMatching(bounds).workArea) : seatedHome;
+  const start = Date.now();
+  const duration = Math.min(820, 380 + Math.abs(target - bounds.y) * .7);
+  seatTimer = setInterval(() => {
+    if (!win || win.isDestroyed()) return releaseSeat();
+    const p = Math.min(1, Math.max(0, (Date.now() - start) / duration));
+    const y = Math.round(bounds.y + (target - bounds.y) * p * p * (3 - 2 * p));
+    const [cx, cy] = win.getPosition();
+    if (cy !== y) win.setPosition(cx, y);
+    if (p >= 1) {
+      clearInterval(seatTimer);
+      seatTimer = null;
+      if (!active) seatedHome = null;
+    }
+  }, 16);
+}
 
 function setWindowBoundsSafe(x, y, width, height) {
   if (!win || win.isDestroyed()) return;
@@ -504,6 +559,7 @@ function applyToolWindow() {
   setTimeout(() => {
     toolWinPending = false;
     try {
+      if (loaderWindow?.moving) return;
       const exe = findToolWinExe();
       if (!exe) return;
       const hwnd = win.getNativeWindowHandle().readBigUInt64LE(0).toString();
@@ -523,8 +579,11 @@ function createWindow() {
   let x = saved.x ?? fallback.x;
   let y = saved.y ?? fallback.y;
 
-  const area = screen.getPrimaryDisplay().workArea;
-  if (x < area.x - 80 || y < area.y - 80 || x > area.x + area.width - 80 || y > area.y + area.height - 80) {
+  // 按卡片中心判断位置，副屏可能在主屏左侧或上方。
+  const cx = x + width / 2, cy = y + height * .46;
+  const visible = screen.getAllDisplays().some(({workArea:a}) =>
+    cx >= a.x && cx < a.x + a.width && cy >= a.y && cy < a.y + a.height);
+  if (!visible) {
     x = fallback.x;
     y = fallback.y;
   }
@@ -563,9 +622,7 @@ function createWindow() {
   win.setAlwaysOnTop(true, "screen-saver");
   win.setBackgroundColor("#00000000");
   win.setMenuBarVisibility(false);
-  win.webContents.on("did-start-loading", () => {
-    spawnButtonWatcher();
-  });
+  loaderWindow = require("./renderer/loader-window.cjs").attachLoader(win);
   win.loadFile(path.join(__dirname, "renderer", "index.html"));
 
   win.once("ready-to-show", () => {
@@ -577,20 +634,22 @@ function createWindow() {
 
   // 窗口尺寸变化可能触发 DWM 残留标题栏，缩放后立即清除（无需等周期）
   win.on("resize", () => applyToolWindow());
+  win.once("closed", () => releaseSeat());
+  win.webContents.on("did-start-loading", () => releaseSeat(true));
 
   // 周期加固（1.5s）：防止其他操作触发残留标题栏/样式重置
   setInterval(() => {
-    if (win && !win.isDestroyed()) {
+    if (win && !win.isDestroyed() && !loaderWindow.moving) {
       win.setSkipTaskbar(false);
       win.setSkipTaskbar(true);
       applyToolWindow();
     }
   }, 1500);
 
-  // 位置保存防抖：拖动期间 setPosition 高频触发 moved，直接写磁盘会卡顿
+  // 位置保存防抖：拖动期间 setPosition 高频触发 move，直接写磁盘会卡顿
   let moveSaveTimer = null;
-  win.on("moved", () => {
-    if (!win) return;
+  win.on("move", () => {
+    if (!win || seatedHome !== null) return;
     const [nx, ny] = win.getPosition();
     if (moveSaveTimer) clearTimeout(moveSaveTimer);
     moveSaveTimer = setTimeout(() => saveSettings({ x: nx, y: ny }), 400);
@@ -615,12 +674,20 @@ function applyPetSize(width, height) {
   if (!win || win.isDestroyed()) return;
   const [x, y] = win.getPosition();
   const [cw, ch] = win.getSize();
+  if (seatedHome !== null) seatedHome += ch - height;
   const prevResizable = win.isResizable();
   if (!prevResizable) win.setResizable(true);
   win.setSize(width, height);
   win.setResizable(prevResizable);
-  win.setPosition(Math.round(x + cw - width), Math.round(y + ch - height));
-  saveSettings({ width, height });
+  // 靠左、靠上放大时保留可见区域，尊重原先手动拖出屏幕的部分。
+  const area = screen.getDisplayMatching({ x, y, width:cw, height:ch }).workArea;
+  const nx = Math.max(Math.min(x, area.x), x + cw - width);
+  const ny = Math.max(Math.min(y, area.y), y + ch - height);
+  win.setPosition(Math.round(nx), Math.round(ny));
+  if (seatedHome !== null) {
+    saveSettings({ width, height, x:win.getPosition()[0], y:seatedHome });
+    slideSeat(docking);
+  } else saveSettings({ width, height });
   applyToolWindow();
 }
 
@@ -654,7 +721,7 @@ function collectSettings() {
     autoStart: Boolean(saved.autoStart),
     // 和 renderer/pet.js 的 BUILD_STAMP 保持一致：改渲染层逻辑时两边一起改。
     // 作用是让你能在运行中的实例里确认"我是哪个版本的代码"。
-    rendererBuild: "cling-hug-kiss",
+    rendererBuild: "loader-drag",
     agentPort,
     agentToken: agentToken(),
     version: app.getVersion(),
@@ -666,22 +733,25 @@ function collectSettings() {
 
 function openSettingsWindow(section) {
   if (settingsWin && !settingsWin.isDestroyed()) {
+    if (settingsWin.isMinimized()) settingsWin.restore();
     settingsWin.show();
     settingsWin.focus();
-    if (section === "play") settingsWin.webContents.send("focus-play-settings");
+    if (["play", "companion", "day"].includes(section)) settingsWin.webContents.send("focus-play-settings", section);
     return;
   }
   const iconFile = path.join(__dirname, "icon.png");
+  const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint());
   settingsWin = new BrowserWindow({
-    width: 420,
-    height: 740,
+    width: Math.min(840, workArea.width - 32),
+    height: Math.min(800, workArea.height - 40),
+    backgroundColor: "#fffaf8",
     title: "设置 · 永雏塔菲桌宠",
     show: false,
     resizable: true,
     minWidth: 400,
-    minHeight: 560,
+    minHeight: 520,
     minimizable: true,
-    maximizable: false,
+    maximizable: true,
     skipTaskbar: false,
     autoHideMenuBar: true,
     icon: fs.existsSync(iconFile) ? iconFile : undefined,
@@ -694,7 +764,7 @@ function openSettingsWindow(section) {
   });
   settingsWin.setMenu(null);
   settingsWin.loadFile(path.join(__dirname, "renderer", "settings.html"),
-    section === "play" ? { hash: "playOptions" } : {});
+    ["play", "companion", "day"].includes(section) ? { hash: section + "Options" } : {});
   settingsWin.once("ready-to-show", () => settingsWin.show());
   settingsWin.on("closed", () => {
     settingsWin = null;
@@ -794,12 +864,13 @@ if (!gotLock) {
 app.on("window-all-closed", () => app.quit());
 
 ipcMain.on("ignore-mouse", (_event, ignore) => {
-  if (!win) return;
+  if (!win || win.isDestroyed() || loaderWindow?.loading) return;
   win.setIgnoreMouseEvents(Boolean(ignore), { forward: true });
 });
 
 ipcMain.on("move-by", (_event, dx, dy) => {
-  if (!win) return;
+  if (!win || win.isDestroyed() || (!dx && !dy)) return;
+  if (seatedHome !== null) releaseSeat();
   const [x, y] = win.getPosition();
   win.setPosition(Math.round(x + dx), Math.round(y + dy));
 });
@@ -824,121 +895,22 @@ ipcMain.handle("walk-step", (_event, direction, distance) => {
   return result;
 });
 
-// 平滑窗口拖动：主进程按光标位置高频跟随。
-// 按下/松开由 PowerShell 监视进程用 GetAsyncKeyState 检测（不依赖渲染进程事件，
-// 渲染端在贴图解码时主线程阻塞、pointerup 会被合并/丢弃/伪触发）。
-let dragPoll = null;
-let dragWatcher = null;
-let dragWatchBuf = "";
-let loadDragEnabled = false;
-
-function stopDragPoll() {
-  if (dragPoll) {
-    clearTimeout(dragPoll);
-    dragPoll = null;
-  }
-}
-
-// 用按下点（窗口内坐标）作为抓取偏移启动轮询拖动
-function startDragAt(clientX, clientY) {
-  if (!loadDragEnabled || !win || win.isDestroyed() || dragPoll) return;
-  const offX = Number.isFinite(clientX) ? clientX : 0;
-  const offY = Number.isFinite(clientY) ? clientY : 0;
-  const tick = () => {
-    if (!loadDragEnabled || !win || win.isDestroyed()) {
-      stopDragPoll();
-      return;
-    }
-    const cur = screen.getCursorScreenPoint();
-    win.setPosition(Math.round(cur.x - offX), Math.round(cur.y - offY));
-    dragPoll = setTimeout(tick, 8);
-  };
-  tick();
-}
-
-function killButtonWatcher() {
-  if (dragWatcher) {
-    try {
-      dragWatcher.kill();
-    } catch {}
-    dragWatcher = null;
-  }
-  dragWatchBuf = "";
-}
-
-function handleWatchLine(line) {
-  if (!line) return;
-  if (line.startsWith("PRESS")) {
-    if (!loadDragEnabled || !win || win.isDestroyed()) return;
-    const parts = line.split(/\s+/);
-    const px = Number(parts[1]);
-    const py = Number(parts[2]);
-    const b = win.getBounds();
-    if (Number.isFinite(px) && Number.isFinite(py) && px >= b.x && px <= b.x + b.width && py >= b.y && py <= b.y + b.height) {
-      startDragAt(px - b.x, py - b.y);
-    }
-    return;
-  }
-  if (line === "RELEASE") stopDragPoll();
-}
-
-// 加载期间常驻的左键监视：PRESS（按下，带光标坐标）→ 起点在窗口内则开始拖动；
-// RELEASE（松开）→ 停止拖动。加载完成后立刻停掉跟随，避免松手后的过期按下把窗口粘在光标上。
-function spawnButtonWatcher() {
-  killButtonWatcher();
-  stopDragPoll();
-  loadDragEnabled = true;
-  try {
-    const watcher = spawn(
-      "powershell.exe",
-      [
-        "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
-        "-ExecutionPolicy", "Bypass",
-        "-File", path.join(__dirname, "button-watch.ps1"),
-      ],
-      { windowsHide: true }
-    );
-    dragWatcher = watcher;
-    watcher.stdout.on("data", (data) => {
-      dragWatchBuf += String(data);
-      const lines = dragWatchBuf.split(/\r?\n/);
-      dragWatchBuf = lines.pop() ?? "";
-      for (const raw of lines) handleWatchLine(raw.trim());
-    });
-    watcher.on("exit", () => {
-      if (dragWatcher === watcher) dragWatcher = null;
-      stopDragPoll();
-    });
-    watcher.on("error", () => {
-      if (dragWatcher === watcher) dragWatcher = null;
-    });
-  } catch {
-    dragWatcher = null;
-  }
-}
-
-function endLoadDrag() {
-  loadDragEnabled = false;
-  stopDragPoll();
-  killButtonWatcher();
-}
-
-ipcMain.on("drag-start", (_event, clientX, clientY) => {
-  // 仅加载期使用轮询拖动。监视进程在跑时忽略渲染端伪 pointerdown，
-  // 否则主线程阻塞期间积压的按下会在松开后把窗口重新粘到光标上。
-  if (!loadDragEnabled || dragWatcher) return;
-  startDragAt(clientX, clientY);
+ipcMain.handle("loader-done", event => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return;
+  return loaderWindow?.ready();
 });
-ipcMain.on("drag-end", () => {
-  if (loadDragEnabled && dragWatcher) return;
-  stopDragPoll();
-});
-ipcMain.on("loader-done", () => {
-  endLoadDrag();
+
+// 淡出后鼠标可能一直没动。让第一帧用当前坐标恢复小菲身上的命中和桌面穿透。
+ipcMain.handle("loader-pointer", event => {
+  if (!win || win.isDestroyed() || event.sender !== win.webContents || loaderWindow?.loading) return;
+  const { x,y } = win.getContentBounds();
+  const cursor = screen.getCursorScreenPoint();
+  return { x:cursor.x - x, y:cursor.y - y };
 });
 
 ipcMain.handle("set-foot-dock", (_event, open) => {
   if (!win || win.isDestroyed()) return { open: false, height: 0 };
+  if (open) releaseSeat(true);
   const b = win.getBounds();
   if (!open) {
     if (footDock.open && footDock.height > 0) {
@@ -966,6 +938,31 @@ ipcMain.on("set-size", (_event, width, height) => {
 
 ipcMain.on("open-settings", (_event, section) => openSettingsWindow(section));
 ipcMain.on("open-studio", (_event, mode) => openStudioWindow(mode));
+
+// 只接收来自桌宠的定尺寸 PNG，路径必须经系统保存对话框选择。
+let photoDialog = false;
+ipcMain.handle("save-pet-photo", async (event, bytes) => {
+  if (photoDialog || !win || win.isDestroyed() || event.sender !== win.webContents ||
+      !(bytes instanceof Uint8Array) || bytes.byteLength < 32 || bytes.byteLength > 8*1024*1024 ||
+      !playOptions(loadSettings()).petCamera) return "error";
+  const png = Buffer.from(bytes);
+  if (png.toString("hex",0,8) !== "89504e470d0a1a0a" ||
+      png.readUInt32BE(16) !== 1080 || png.readUInt32BE(20) !== 1350 || nativeImage.createFromBuffer(png).isEmpty()) return "error";
+  photoDialog = true;
+  try {
+    const name = "小菲-" + new Date().toLocaleString("sv-SE").replace(/\D/g,"") + ".png";
+    const {canceled,filePath} = await dialog.showSaveDialog(win, {
+      title:"保存小菲的拍立得", defaultPath:path.join(app.getPath("pictures"), name),
+      filters:[{name:"PNG 图片",extensions:["png"]}],
+    });
+    if (canceled || !filePath || !playOptions(loadSettings()).petCamera) return "cancel";
+    if (path.extname(filePath).toLowerCase() !== ".png") return "error";
+    await fs.promises.writeFile(filePath,png);
+    return "saved";
+  } catch {
+    return "error";
+  } finally { photoDialog = false; }
+});
 
 ipcMain.on("pet-command", (_event, cmd) => {
   if (!win || win.isDestroyed()) return;

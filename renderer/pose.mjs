@@ -101,7 +101,7 @@ export function sampleActionPose(spec, elapsedSeconds, idleTime) {
 
 // 1883 的普通「センター」是空辅助骨，真正带动全身的是「センター++」。
 const rigCache = new WeakMap();
-function rigOf(mesh) {
+export function rigOf(mesh) {
   if (rigCache.has(mesh)) return rigCache.get(mesh);
   const get = (...names) => pickByAliasPriority(mesh.skeleton.bones, names);
   const side = (prefix, en) => ({

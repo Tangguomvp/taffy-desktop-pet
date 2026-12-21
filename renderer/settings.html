@@ -4,56 +4,94 @@
   <meta charset="UTF-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
   <title>设置 · 永雏塔菲桌宠</title>
+  <link rel="stylesheet" href="./daily-wishes.css" />
   <link rel="stylesheet" href="./settings.css" />
 </head>
 <body>
   <header>
-    <a href="#playOptions" id="playJump">玩法设置 ↓</a>
-    <h1>设置</h1>
-    <p>改完会立刻生效喵</p>
+    <div class="brand"><img src="../icon.png" alt=""><h1>小菲设置</h1></div>
+    <div id="finder">
+      <div class="findInput">
+        <i data-icon="find" aria-hidden="true"></i>
+        <input id="find" type="search" autocomplete="off" placeholder="搜索设置" aria-label="搜索设置" aria-controls="matches" role="combobox" aria-expanded="false" aria-autocomplete="list">
+        <kbd>Ctrl F</kbd>
+      </div>
+      <div id="matches" role="listbox" aria-label="搜索结果" hidden></div>
+    </div>
+    <nav aria-label="设置分类">
+      <a href="#petOptions" id="petJump"><i data-icon="pet"></i>桌宠与声音</a>
+      <a href="#companionOptions" id="companionJump"><i data-icon="heart"></i>互动与陪伴</a>
+      <a href="#playOptions" id="playJump"><i data-icon="play"></i>游戏与撒娇</a>
+      <a href="#dayOptions" id="dayJump"><i data-icon="sun"></i>日常小屋</a>
+      <a href="#serviceOptions" id="serviceJump"><i data-icon="chat"></i>对话与连接</a>
+      <a href="#infoOptions" id="infoJump"><i data-icon="info"></i>帮助与更新</a>
+    </nav>
+    <div class="headFoot">
+      <label for="uiFont">界面字号</label>
+      <select id="uiFont" aria-label="设置界面字号">
+        <option value="15">标准</option>
+        <option value="17">大号</option>
+        <option value="19">特大</option>
+      </select>
+    </div>
   </header>
 
-  <section>
-    <h2>桌宠</h2>
-    <label class="row">
-      <span>始终置顶</span>
-      <input id="alwaysOnTop" type="checkbox" />
-    </label>
-    <label class="row">
-      <span>待机散步</span>
-      <input id="walkMode" type="checkbox" />
-    </label>
-    <p class="hint">打开后闲着 15～30 秒才会自己走走，打开当下不会立刻走。</p>
-    <div class="row sizes-row">
-      <span>大小</span>
-      <div id="sizes" class="sizes"></div>
+  <main id="settingsView" tabindex="-1">
+  <section id="petOptions" tabindex="-1" aria-labelledby="petTitle">
+    <div class="row pageTitle">
+      <h2 id="petTitle">桌宠与声音</h2>
+      <div class="actions">
+        <button id="outfits" type="button"><i data-icon="dress"></i>换装</button>
+        <button id="actions" type="button"><i data-icon="spark"></i>动作展示</button>
+      </div>
     </div>
-    <div class="row slider-row">
-      <span>缩放</span>
-      <input id="scale" type="range" min="0.5" max="1.7" step="0.01" />
-      <b id="scaleValue">100%</b>
+    <div class="card">
+      <h3>窗口显示</h3>
+      <label class="row">
+        <span>始终置顶</span><input id="alwaysOnTop" type="checkbox" role="switch">
+      </label>
+      <div class="row sizes-row">
+        <span id="sizeLabel">大小预设</span>
+        <div id="sizes" class="sizes" role="group" aria-labelledby="sizeLabel"></div>
+      </div>
+      <div class="row slider-row">
+        <label for="scale">缩放</label>
+        <input id="scale" type="range" min="0.5" max="1.7" step="0.01">
+        <output for="scale" id="scaleValue">100%</output>
+      </div>
+      <div class="row slider-row">
+        <label for="opacity">不透明度</label>
+        <input id="opacity" type="range" min="0.25" max="1" step="0.01">
+        <output for="opacity" id="opacityValue">100%</output>
+      </div>
+      <p class="hint">鼠标放在小菲身上，按住 Ctrl 滚动可缩放，按住 Shift 滚动可调整透明度。</p>
     </div>
-    <div class="row slider-row">
-      <span>不透明度</span>
-      <input id="opacity" type="range" min="0.25" max="1" step="0.01" />
-      <b id="opacityValue">100%</b>
+    <div class="card">
+      <h3>桌面行为</h3>
+      <label class="row"><span>视线跟随鼠标</span><input id="gaze" type="checkbox" role="switch"></label>
+      <label class="row"><span>待机散步</span><input id="walkMode" type="checkbox" role="switch" aria-describedby="walkHint"></label>
+      <p id="walkHint" class="hint">小菲空闲 15～30 秒后会开始走动。</p>
+      <label class="row"><span>开机自启</span><input id="autoStart" type="checkbox" role="switch"></label>
     </div>
-    <label class="row">
-      <span>视线跟随鼠标</span>
-      <input id="gaze" type="checkbox" />
-    </label>
-    <label class="row">
-      <span>开机自启</span>
-      <input id="autoStart" type="checkbox" />
-    </label>
-    <p class="hint">在桌宠上 Ctrl+滚轮 调大小、Shift+滚轮 调不透明度；Ctrl+Alt+P 显示/隐藏、Ctrl+Alt+S 打开这个窗口。</p>
+    <div class="card">
+      <h3>声音</h3>
+      <label class="row"><span>静音</span><input id="soundMuted" type="checkbox" role="switch"></label>
+      <label class="row"><span>语音台词</span><input id="soundVoice" type="checkbox" role="switch"></label>
+      <div class="row slider-row">
+        <label for="soundVolume">音量</label>
+        <input id="soundVolume" type="range" min="0" max="1" step="0.01">
+        <output id="soundVolumeValue" for="soundVolume">70%</output>
+      </div>
+      <p id="audioHint" class="hint"></p>
+    </div>
   </section>
 
   <section id="playOptions" tabindex="-1" aria-labelledby="playTitle">
-    <div class="row">
-      <h2 id="playTitle">玩法设置</h2>
+    <div class="row pageTitle">
+      <h2 id="playTitle">游戏与撒娇</h2>
       <button type="button" id="play">进入游乐屋 ›</button>
     </div>
+    <div class="card">
     <label class="row">
       <span>启用小游戏 <small id="gameCount"></small></span>
       <input id="gamesEnabled" type="checkbox" role="switch" />
@@ -68,6 +106,7 @@
       <p class="hint" id="difficultyHint"></p>
     </fieldset>
     <p id="gameHint" class="hint" role="status"></p>
+    </div>
     <div class="visitPrefs">
       <label class="row">
         <span>主动撒娇</span>
@@ -103,68 +142,126 @@
     </div>
   </section>
 
-  <section>
-    <h2>声音</h2>
-    <label class="row">
-      <span>静音</span>
-      <input id="soundMuted" type="checkbox" />
-    </label>
-    <label class="row">
-      <span>语音台词</span>
-      <input id="soundVoice" type="checkbox" />
-    </label>
-    <p class="hint">语音是本地 TTS 生成的占位素材；想换成真录音，用同名文件覆盖 assets/voice/ 即可。删掉那个文件夹就只剩音效。</p>
-    <div class="row slider-row">
-      <span>音量</span>
-      <input id="soundVolume" type="range" min="0" max="1" step="0.01" />
-      <b id="soundVolumeValue">70%</b>
+  <section id="companionOptions" tabindex="-1" aria-labelledby="companionTitle">
+    <div class="row pageTitle">
+      <h2 id="companionTitle">互动与陪伴</h2>
+      <a href="#memoryBook">打开回忆册</a>
     </div>
-    <p class="hint">摸头呼噜、跺脚、点击应答都是本机合成的音效（tools/make-sounds.mjs），没有外部素材。</p>
+    <div class="companionPrefs">
+      <div class="row">
+        <label for="handHold">牵手散步</label>
+        <button type="button" id="tryHand">试试伸手</button>
+        <input id="handHold" type="checkbox" role="switch" />
+      </div>
+      <label class="row"><span>悬停多久伸手</span><select id="handDelay"></select></label>
+      <p class="hint">鼠标停在手掌上，等小菲伸手后按住，左右移动就能牵她走。也可以直接按住手掌拖动。</p>
+    </div>
+    <div class="companionPrefs">
+      <div class="row">
+        <label for="autoSeat">空闲时坐下</label>
+        <button type="button" id="trySeat">坐下 / 起身</button>
+        <input id="autoSeat" type="checkbox" role="switch" />
+      </div>
+      <label class="row"><span>空闲多久坐下</span><select id="seatDelay"></select></label>
+      <label class="row"><span>坐姿</span><select id="seatSwing"></select></label>
+      <p class="hint">试试让小菲坐上小凳子，看看她怎么晃脚。</p>
+    </div>
+    <div class="companionPrefs">
+      <label class="row">
+        <span>分区触摸</span>
+        <input id="touchZones" type="checkbox" role="switch" />
+      </label>
+      <label class="row"><span>触摸范围</span><select id="touchScale"></select></label>
+      <p class="hint">轻点头顶、发梢、脸颊和鼻尖，反应各不相同。点一下手掌邀请击掌，等小菲抬手再点一下。</p>
+    </div>
+    <div class="companionPrefs">
+      <label class="row"><span>性格与情绪</span><select id="personality" aria-describedby="personaHint"></select></label>
+      <label class="row"><span>情绪表现</span><select id="emotionStrength"></select></label>
+      <p class="hint" id="personaHint"></p>
+    </div>
+    <div class="companionPrefs">
+      <label class="row">
+        <span>本地长期记忆</span>
+        <input id="memories" type="checkbox" role="switch" />
+      </label>
+      <label class="row"><span>回忆册内容</span><select id="memoryMode"></select></label>
+      <p class="hint" id="memoryHint"></p>
+      <p class="hint">只在本机保存陪伴天数、互动和偏好，不记录聊天内容。关闭后保留原有回忆。</p>
+    </div>
+    <p id="companionNotice" class="hint" role="status"></p>
+    <details id="memoryBook">
+      <summary>小菲的回忆册 <span id="memoryDays"></span></summary>
+      <p class="hint" id="memoryFavorites"></p>
+      <p class="hint" id="memoryGuide"></p>
+      <ol id="memoryEntries" aria-label="回忆列表"></ol>
+      <div class="actions">
+        <button type="button" id="exportMemories">导出回忆</button>
+        <button type="button" id="clearMemories">清空回忆</button>
+      </div>
+      <p class="hint" id="memoryStatus" role="status"></p>
+    </details>
+    <dialog id="clearDialog" aria-labelledby="clearTitle" aria-describedby="clearHint">
+      <h3 id="clearTitle">要清空小菲的回忆册吗？</h3>
+      <p id="clearHint">所有回忆、陪伴天数和互动偏好都会删除，无法恢复。亲密度、小鱼干和游戏成绩会保留。</p>
+      <div class="actions">
+        <button type="button" id="cancelClear" autofocus>取消</button>
+        <button type="button" id="confirmClear">确认清空</button>
+      </div>
+    </dialog>
   </section>
 
-  <section>
-    <h2>AI 状态接口</h2>
-    <p id="agentHint" class="hint">本地监听，只接受带 token 的请求。让 Claude Code / Codex 之类在跑任务时顺手 POST 一下，她就会跟着变表情。</p>
-    <code id="agentCurl" class="code"></code>
-    <div class="actions">
-      <button id="copyAgent" type="button">复制 curl</button>
+  <section id="dayOptions" tabindex="-1" aria-labelledby="dayTitle"></section>
+
+  <section id="serviceOptions" tabindex="-1" aria-labelledby="serviceTitle">
+    <h2 id="serviceTitle">对话与连接</h2>
+    <div class="card">
+      <h3>与小菲聊天</h3>
+      <label class="field" for="apiKey">DeepSeek API Key</label>
+      <input id="apiKey" type="password" maxlength="200" autocomplete="off" placeholder="sk-..." aria-describedby="keyHint">
+      <p id="keyHint" class="hint" role="status"></p>
+      <button id="saveKey" class="primary" type="button">保存 Key</button>
+    </div>
+    <div class="card">
+      <h3>AI 状态接口</h3>
+      <p class="hint">让 Codex 等工具在执行任务时通知小菲，她会根据进度做出反应。仅接收带令牌的本机请求。</p>
+      <details id="agentDetails">
+        <summary>查看接入命令</summary>
+        <p class="hint">命令包含本机令牌，请勿公开分享。</p>
+        <code id="agentCurl" class="code"></code>
+        <button id="copyAgent" type="button">复制 curl 命令</button>
+      </details>
+      <p id="agentHint" class="hint" role="status"></p>
     </div>
   </section>
 
-  <section>
-    <h2>对话</h2>
-    <label class="field" for="apiKey">DeepSeek API Key</label>
-    <input id="apiKey" type="password" maxlength="200" autocomplete="off" placeholder="sk-..." />
-    <p id="keyHint" class="hint"></p>
-    <button id="saveKey" type="button">保存 Key</button>
-  </section>
-
-  <section>
-    <h2>预览</h2>
-    <div class="actions">
-      <button id="actions" type="button">动作展示</button>
-      <button id="outfits" type="button">换装</button>
+  <section id="infoOptions" tabindex="-1" aria-labelledby="infoTitle">
+    <h2 id="infoTitle">帮助与更新</h2>
+    <div class="card">
+      <h3 id="keys">常用操作</h3>
+      <dl class="shortcuts">
+        <div><dt>显示或隐藏小菲</dt><dd><kbd>Ctrl + Alt + P</kbd></dd></div>
+        <div><dt>打开设置</dt><dd><kbd>Ctrl + Alt + S</kbd></dd></div>
+        <div><dt>切换透明度</dt><dd><kbd>Ctrl + Alt + O</kbd></dd></div>
+        <div><dt>搜索设置</dt><dd><kbd>Ctrl + F</kbd></dd></div>
+      </dl>
+      <p class="hint">按住衣服可以移动小菲，牵住手掌能带她散步。右键小菲打开快捷菜单，按 Esc 收起。</p>
+    </div>
+    <div class="card">
+      <div class="row"><h3>版本更新</h3><span id="version"></span></div>
+      <p id="updateHint" class="hint">检查并安装新版本。</p>
+      <div class="actions">
+        <button id="checkUpdate" type="button">检查更新</button>
+        <button id="installUpdate" class="primary" type="button">安装更新</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3 id="credit">关于小菲</h3>
+      <p class="credit">模型所属　永雏塔菲<br>建模　Francesca<br>绑定与表情　客官IIIII</p>
+      <p class="hint">仅供个人自用　<span id="build" class="build"></span></p>
     </div>
   </section>
-
-  <section>
-    <h2>更新</h2>
-    <p id="updateHint" class="hint">有新版本时可以在这里检查、安装。</p>
-    <div class="actions">
-      <button id="checkUpdate" type="button">检查更新</button>
-      <button id="installUpdate" type="button">安装更新</button>
-    </div>
-  </section>
-
-  <section>
-    <h2>借物</h2>
-    <p class="credit">模型所属 永雏塔菲<br />建模 Francesca<br />绑定/表情 客官IIIII<br />仅供个人自用喵</p>
-  </section>
-
-  <footer>
-    <span id="version"></span>
-    <span id="build" class="build"></span>
-  </footer>
+  </main>
+  <div id="saveStatus" role="status" aria-live="polite" hidden></div>
   <script type="module" src="./settings.js"></script>
 </body>
 </html>

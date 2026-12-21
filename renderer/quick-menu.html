@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'">
+  <title>小菲 · 快捷菜单</title>
+  <link rel="stylesheet" href="./quick-menu.css">
+</head>
+<body>
+  <main id="menu" role="menu" aria-label="小菲的快捷菜单">
+    <header data-row>
+      <img src="../icon.png" alt="" width="38" height="38" draggable="false">
+      <strong>小菲</strong>
+      <button role="menuitem" data-act="feed" id="feed">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path fill="#ffdbad" d="M2 12c4.4-6.8 11.5-7.5 16-.9l3.6-3.5v8.8L18 13c-4.6 6.4-11.7 5.8-16-1Z"/><path d="M10 7.3C13 10 13 14 10 16.7"/><circle cx="7.5" cy="11.4" r=".4"/></svg>
+        喂鱼干<span>×<b id="snacks"></b></span>
+      </button>
+      <button role="menuitem" data-act="close" aria-label="关闭菜单" aria-keyshortcuts="Escape" title="关闭菜单 (Esc)">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg>
+      </button>
+    </header>
+
+    <div id="quick" data-row>
+      <button role="menuitem" data-act="day-draw">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 13C13 6 20 1 21.2 2.5c1.8 1.9-6.5 10-9.8 13.8ZM8 13c-5.8-.4-2 5.6-6 7 5.8 1.5 9.2-.3 9.4-3.7M6 3v5M3.5 5.5h5"/></svg>
+        画画
+      </button>
+      <button role="menuitem" data-act="day-photo">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6.8 6.8 8 4.6c.4-.7.8-.9 1.7-.9h4.6c.9 0 1.3.2 1.7.9l1.2 2.2h2.4c1.7 0 2.4 1 2.4 2.7v8.1c0 1.8-.8 2.7-2.5 2.7h-15C2.8 20.3 2 19.4 2 17.6V9.5c0-1.7.7-2.7 2.4-2.7Z"/><circle cx="12" cy="13" r="4.1"/><path d="M18.5 10h.1"/></svg>
+        拍照
+      </button>
+      <button role="menuitem" data-act="day-focus">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="8.4"/><path d="M9.5 2h5M12 2v3m6.3 2.8L20 6M12 9v4.5l3 2"/></svg>
+        <span>专注</span>
+      </button>
+    </div>
+
+    <div class="items">
+      <div data-row>
+        <button role="menuitem" data-act="chat">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M21.3 11.6c.2 6.5-6.3 10.3-13.1 8.1L3 21l1.2-4.6C.2 10.7 3.4 3.2 12 3.2c5.4 0 9.3 3.4 9.3 8.4Z"/><path d="M8 11h.3m3.6 0h.3m3.6 0h.3" stroke-width="2.6"/></svg>
+          聊聊天
+        </button>
+        <button role="menuitem" data-act="play">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6c5.2 0 7.6-1.7 9.1 5.9 1.5 7.7-.5 9.8-5.1 4.4H8c-4.6 5.4-6.6 3.3-5.1-4.4C4.4 4.3 6.8 6 12 6Z"/><path d="M7.4 9v4m-2-2h4m5.1 1.3h.2m2.8-2.4h.2" stroke-width="2"/></svg>
+          陪小菲玩
+        </button>
+      </div>
+      <div data-row>
+        <button role="menuitem" data-act="outfits">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m2 7.4 5.9-4q.9-.6 1.3.2c1.2 2.8 4.4 2.8 5.6 0q.4-.8 1.3-.2l5.9 4-2.3 4.7-2.2-1v9.4h-11v-9.4l-2.2 1Z"/><path class="tint" d="M12 15.2c-5-3.4-1.7-6.4 0-4.1 1.7-2.3 5 .7 0 4.1Z"/></svg>
+          给她换装
+        </button>
+        <button role="menuitem" data-act="actions">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14.5 19c-2.1-2.1-3.9-3.8-5.8-4.6s-3.4 2-1.4 3.4l2.6 2.1c3.4 2.9 9.2.7 9.4-3.7L19 10c-.2-2-3-1.8-3.2-.4l-.5 1.8L14.2 4c-.3-2.2-3.6-1.8-3.3.6l.6 6.8-3.6-6.2C6.8 3.4 4.1 5 5 7l3.8 7.4M19 3l1-1m.5 3.5 1.5-.2"/></svg>
+          动作展示
+        </button>
+      </div>
+      <div data-row>
+        <button role="menuitem" data-act="day">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 11 11 3.3c.7-.6 1.3-.6 2 0l9 7.7M4.5 9.5V19c0 1.3.6 2 2 2h11c1.4 0 2-.7 2-2V9.5"/><path d="M9.3 21v-5c0-3.7 5.4-3.7 5.4 0v5"/></svg>
+          日常小屋
+        </button>
+        <button role="menuitem" data-act="companion">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6C8.3-.2 1.2 4 2.3 10c.7 3.6 5.7 7.7 9.7 10.6 4-2.9 9-7 9.7-10.6C22.8 4 15.7-.2 12 6Z"/><path d="M6 9a2 2 0 0 1 1.8-2"/></svg>
+          陪伴与回忆
+        </button>
+      </div>
+    </div>
+
+    <div class="size" data-row>
+      <span>桌宠大小</span>
+      <div class="stepper">
+        <button role="menuitem" data-act="smaller" aria-label="缩小桌宠" title="缩小桌宠"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+        <output id="scale" aria-label="当前大小"></output>
+        <button role="menuitem" data-act="bigger" aria-label="放大桌宠" title="放大桌宠"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></svg></button>
+      </div>
+    </div>
+
+    <footer data-row>
+      <button role="menuitem" data-act="settings" aria-keyshortcuts="Control+Alt+S" title="打开设置 (Ctrl+Alt+S)">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m10 2 4 .1.7 2.6 2.3 1.4 2.6-.7 2 3.5-2 2v2.4l2 1.9-2 3.5-2.6-.8-2.3 1.4-.7 2.6h-4l-.7-2.6L7 17.9l-2.6.8-2-3.5 2-1.9v-2.4l-2-2 2-3.5 2.6.7 2.3-1.4Z"/><circle cx="12" cy="12" r="3.2"/></svg>
+        设置 <kbd>Ctrl Alt S</kbd>
+      </button>
+      <button role="menuitem" data-act="quit" title="退出桌宠">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v9m5-5.2a8.5 8.5 0 1 1-10 0"/></svg>
+        退出
+      </button>
+    </footer>
+  </main>
+  <script type="module" src="./quick-menu.mjs"></script>
+</body>
+</html>
